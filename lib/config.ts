@@ -135,16 +135,19 @@ export const config = {
   stateStorePath: process.env.STATE_STORE_PATH ?? ".data/voxen-state.json",
   stateLockTimeoutMs: toNumber(process.env.STATE_LOCK_TIMEOUT_MS, 5_000),
   stateLockStaleMs: toNumber(process.env.STATE_LOCK_STALE_MS, 10_000),
+  stateHealthCheckTimeoutMs: toNumber(process.env.STATE_HEALTH_CHECK_MS, 2_000),
   redisUrl: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
   redisStateKey: process.env.REDIS_STATE_KEY ?? "voxen:state",
   // A lock must outlive the slowest write but still expire if a worker dies.
   redisLockTtlMs: toNumber(process.env.REDIS_LOCK_TTL_MS, 10_000),
   redisLockTimeoutMs: toNumber(process.env.REDIS_LOCK_TIMEOUT_MS, 5_000),
 
-  // Conversation state
+  // Conversation state. Session ids are bearer credentials, so a minimum
+  // length keeps a client from choosing a guessable tenant boundary.
   maxHistoryMessages: toNumber(process.env.MAX_HISTORY_MESSAGES, 20),
   sessionTtlMs: toNumber(process.env.SESSION_TTL_MS, 30 * 60 * 1000),
   maxSessions: toNumber(process.env.MAX_SESSIONS, 1_000),
+  minSessionIdLength: toNumber(process.env.MIN_SESSION_ID_LENGTH, 22),
 
   // Limits & cost controls
   maxAudioBytes: toNumber(process.env.MAX_AUDIO_BYTES, 4 * 1024 * 1024),
@@ -166,8 +169,7 @@ export const config = {
   turnTimeoutMs: toNumber(process.env.TURN_TIMEOUT_MS, 90_000),
   sseHeartbeatMs: toNumber(process.env.SSE_HEARTBEAT_MS, 15_000),
 
-  // Narrow persisted workflow. The JSON file is a deliberate single-instance
-  // store; swap this adapter for a database before scaling horizontally.
+  // Workflow (voice receptionist / booking).
   workflowEnabled: process.env.WORKFLOW_ENABLED !== "false",
   workflowStorePath:
     process.env.WORKFLOW_STORE_PATH ?? ".data/voxen-workflow.json",
@@ -177,6 +179,12 @@ export const config = {
     10 * 60 * 1000,
   ),
   shareTtlMs: toNumber(process.env.SHARE_TTL_MS, 24 * 60 * 60 * 1000),
+  businessName: process.env.BUSINESS_NAME ?? "Voxen Demo Business",
+  businessTimezone: process.env.BUSINESS_TIMEZONE ?? "UTC",
+  businessServices: (process.env.BUSINESS_SERVICES ?? "consultation,demo,support")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean),
 
   // Optional low-latency WebRTC transport. Off by default: the cascade path
   // remains the production default until a deployment opts in.
@@ -189,6 +197,10 @@ export const config = {
   realtimeMaxSessions: toNumber(process.env.REALTIME_MAX_SESSIONS, 3),
   realtimeMaxAudioSeconds: toNumber(process.env.REALTIME_MAX_AUDIO_SECONDS, 180),
   realtimeMaxOutputTokens: toNumber(process.env.REALTIME_MAX_OUTPUT_TOKENS, 4_000),
+  realtimeToolTokenTtlMs: toNumber(
+    process.env.REALTIME_TOOL_TOKEN_TTL_MS,
+    5 * 60 * 1_000,
+  ),
 
   // Account identities. Disabled by default so existing access-code deployments
   // keep working; turn on IDENTITY_REQUIRED once accounts are provisioned.
@@ -254,3 +266,74 @@ export const isIdentityMisconfigured = (): boolean =>
 export const isAdminKeyMisconfigured = (): boolean =>
   config.adminApiKey.length > 0 &&
   config.adminApiKey.length < config.minAdminKeyLength;
+
+function isValidNumber(
+  value: number,
+  min: number,
+  max: number | undefined,
+  integer: boolean,
+): boolean {
+  const upper = max ?? Number.MAX_SAFE_INTEGER;
+  if (integer && (!Number.isInteger(value) || value < Math.ceil(min) || value > Math.floor(upper))) {
+    return false;
+  }
+  return value >= min && value <= upper;
+}
+
+/**
+ * Returns human-readable reasons the process should not serve paid traffic
+ * because a numeric deployment setting is out of range. Fail-closed callers use
+ * this before starting or accepting turns.
+ */
+export function configErrors(): string[] {
+  const errors: string[] = [];
+  const check = (
+    name: string,
+    value: number,
+    options: { integer?: boolean; min?: number; max?: number } = {},
+  ): void => {
+    const min = options.min ?? 1;
+    const max = options.max;
+    const valid = isValidNumber(value, min, max, options.integer === true);
+    if (!valid) {
+      errors.push(
+        `${name} must be ${options.integer ? "an integer" : "a positive"} value between ${min}${max === undefined ? "" : ` and ${max}`}.`,
+      );
+    }
+  };
+
+  check("MAX_TOOL_ROUNDS", config.maxToolRounds, { integer: true, min: 1, max: 8 });
+  check("MAX_REPLY_TOKENS", config.maxReplyTokens, { integer: true, min: 1, max: 8192 });
+  check("OPENAI_TIMEOUT_MS", config.openaiTimeoutMs, { min: 1, max: 300_000 });
+  check("OPENAI_MAX_RETRIES", config.openaiMaxRetries, { integer: true, min: 0, max: 10 });
+  check("SEARCH_TIMEOUT_MS", config.searchTimeoutMs, { min: 1, max: 30_000 });
+  check("EVAL_TRACE_MAX_BYTES", config.evalTraceMaxBytes, { min: 1, max: 100_000_000 });
+  check("EVAL_TRACE_MAX_ROWS", config.evalTraceMaxRows, { integer: true, min: 1, max: 100_000 });
+  check("EVAL_TRACE_MAX_ANSWER_CHARS", config.evalTraceMaxAnswerChars, { integer: true, min: 1, max: 100_000 });
+  check("STATE_LOCK_TIMEOUT_MS", config.stateLockTimeoutMs, { min: 0, max: 60_000 });
+  check("STATE_LOCK_STALE_MS", config.stateLockStaleMs, { min: 1, max: 3_600_000 });
+  check("STATE_HEALTH_CHECK_MS", config.stateHealthCheckTimeoutMs, { min: 50, max: 10_000 });
+  check("MAX_HISTORY_MESSAGES", config.maxHistoryMessages, { integer: true, min: 2, max: 100 });
+  check("SESSION_TTL_MS", config.sessionTtlMs, { min: 1, max: 86_400_000 });
+  check("MAX_SESSIONS", config.maxSessions, { integer: true, min: 1, max: 100_000 });
+  check("MAX_AUDIO_BYTES", config.maxAudioBytes, { integer: true, min: 1, max: 200_000_000 });
+  check("MAX_AUDIO_SECONDS", config.maxAudioSeconds, { min: 1, max: 600 });
+  check("MAX_MESSAGE_CHARS", config.maxMessageChars, { integer: true, min: 1, max: 100_000 });
+  check("MAX_CHAT_REQUEST_BYTES", config.maxChatRequestBytes, { integer: true, min: 1, max: 10_000_000 });
+  check("MAX_VOICE_REQUEST_BYTES", config.maxVoiceRequestBytes, { integer: true, min: 1, max: 10_000_000 });
+  check("RATE_LIMIT_REQUESTS", config.rateLimitRequests, { integer: true, min: 1, max: 1_000_000 });
+  check("RATE_LIMIT_WINDOW_MS", config.rateLimitWindowMs, { min: 1, max: 86_400_000 });
+  check("DAILY_REQUEST_BUDGET", config.dailyRequestBudget, { integer: true, min: 1, max: 10_000_000 });
+  check("TURN_TIMEOUT_MS", config.turnTimeoutMs, { min: 1, max: 900_000 });
+  check("SSE_HEARTBEAT_MS", config.sseHeartbeatMs, { integer: true, min: 1_000, max: 600_000 });
+  check("APPOINTMENT_MINUTES", config.appointmentMinutes, { integer: true, min: 5, max: 240 });
+  check("CONFIRMATION_TTL_MS", config.confirmationTtlMs, { min: 1, max: 86_400_000 });
+  check("SHARE_TTL_MS", config.shareTtlMs, { min: 1, max: 90_000_000 });
+  check("REALTIME_MAX_SESSIONS", config.realtimeMaxSessions, { integer: true, min: 0, max: 1_000 });
+  check("REALTIME_MAX_AUDIO_SECONDS", config.realtimeMaxAudioSeconds, { min: 1, max: 7_200 });
+  check("REALTIME_MAX_OUTPUT_TOKENS", config.realtimeMaxOutputTokens, { integer: true, min: 1, max: 100_000 });
+  check("REALTIME_TOOL_TOKEN_TTL_MS", config.realtimeToolTokenTtlMs, { min: 1_000, max: 86_400_000 });
+  check("MIN_SESSION_ID_LENGTH", config.minSessionIdLength, { integer: true, min: 16, max: 128 });
+
+  return errors;
+}
