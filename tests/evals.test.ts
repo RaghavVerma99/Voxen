@@ -1,12 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import {
-  evaluateDataset,
-  scoreAttempt,
-  type EvalAttempt,
-  type EvalCase,
-} from "@/lib/evals";
+import { activeToolSchemas } from "@/lib/tools";
+import { evaluateDataset, scoreAttempt, type EvalAttempt, type EvalCase } from "@/lib/evals";
 
 const timingCase: EvalCase = {
   id: "timing",
@@ -113,5 +109,21 @@ describe("offline eval scoring", () => {
     ]);
     expect(report.passAt1).toBeGreaterThan(0);
     expect(report.passAt5).toBe(1);
+  });
+});
+
+describe("offline eval dataset contract", () => {
+  it("only references tools the application exposes", () => {
+    const dataset = JSON.parse(
+      readFileSync(new URL("../evals/dataset.json", import.meta.url), "utf8"),
+    ) as Array<EvalCase>;
+    const exposed = new Set(
+      activeToolSchemas().map((tool) => tool.function.name),
+    );
+
+    for (const testCase of dataset) {
+      if (!testCase.requiredTool) continue;
+      expect(exposed.has(testCase.requiredTool)).toBe(true);
+    }
   });
 });

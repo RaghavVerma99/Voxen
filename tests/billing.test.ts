@@ -135,4 +135,29 @@ describe("per-account quotas and metering", () => {
       line.baseMicros + line.requestMicros + line.usageMicros,
     );
   });
+
+  it("aggregates billing by month and applies base once per period", async () => {
+    const { account } = await createAccount({ name: "Ada", plan: "pro" });
+    const context: IdentityContext = {
+      accountId: account.id,
+      plan: account.plan,
+      role: account.role,
+    };
+    // Two requests in the same UTC month.
+    await consumeRequestBudget("chat", context);
+    await consumeRequestBudget("chat", context);
+
+    const [line] = await billingReport();
+    expect(line).toMatchObject({
+      accountId: account.id,
+      period: new Date().toISOString().slice(0, 7),
+      requests: 2,
+      baseMicros: PLANS.pro.monthlyBaseMicros,
+      requestMicros: 2 * PLANS.pro.requestMicros,
+    });
+    // Base is charged once, not per row/request.
+    expect(line.totalMicros).toBe(
+      PLANS.pro.monthlyBaseMicros + 2 * PLANS.pro.requestMicros,
+    );
+  });
 });
