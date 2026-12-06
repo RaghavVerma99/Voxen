@@ -239,6 +239,7 @@ export async function usageReport(): Promise<UsageReport> {
 export interface BillingLine {
   accountId: string;
   plan: PlanName;
+  period: string;
   baseMicros: number;
   requestMicros: number;
   usageMicros: number;
@@ -248,8 +249,16 @@ export interface BillingLine {
   outputTokens: number;
 }
 
-/** Aggregates all stored usage rows into an invoice-style view. */
-export async function billingReport(): Promise<BillingLine[]> {
+function monthOf(date: string): string {
+  return date.slice(0, 7);
+}
+
+/**
+ * Aggregates usage rows into an invoice-style view for a billing period
+ * (YYYY-MM, UTC). The monthly base is applied once per account for the period;
+ * usage rows from other periods are excluded so totals are not understated.
+ */
+export async function billingReport(period = monthOf(utcDate())): Promise<BillingLine[]> {
   return stateBackend().read((document) => {
     const accounts = Object.values(document.accounts);
     const byAccount = new Map<string, BillingLine>();
@@ -260,6 +269,7 @@ export async function billingReport(): Promise<BillingLine[]> {
         line = {
           accountId,
           plan,
+          period,
           baseMicros: PLANS[plan].monthlyBaseMicros,
           requestMicros: 0,
           usageMicros: 0,
@@ -277,6 +287,7 @@ export async function billingReport(): Promise<BillingLine[]> {
       lineFor(account.id, account.plan);
     }
     for (const usage of Object.values(document.usage)) {
+      if (monthOf(usage.date) !== period) continue;
       const account = accounts.find((item) => item.id === usage.accountId);
       if (!account) continue;
       const plan = PLANS[account.plan];
