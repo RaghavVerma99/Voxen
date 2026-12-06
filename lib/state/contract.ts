@@ -26,6 +26,9 @@ export interface StoredRealtimeUsage {
   audioSeconds: number;
   outputTokens: number;
   updatedAt: string;
+  /** Hash of the one-time Realtime tool token; scoped to this session. */
+  toolTokenHash?: string;
+  toolTokenExpiresAt?: string;
 }
 
 export type AccountPlan = "free" | "pro" | "enterprise";
@@ -53,10 +56,59 @@ export interface StoredUsage {
   updatedAt: string;
 }
 
+export interface StoredAppointment {
+  id: string;
+  confirmationCode: string;
+  sessionId: string;
+  startsAt: string;
+  endsAt: string;
+  email?: string;
+  name?: string;
+  phone?: string;
+  service?: string;
+  notes?: string;
+  status: "confirmed" | "cancelled";
+  createdAt: string;
+  source: "sse" | "realtime" | "system";
+  createdBy: "sse" | "realtime" | "system";
+  confirmedAt: string;
+  cancelledAt?: string;
+  cancelledBy?: "sse" | "realtime" | "system";
+  reminderAt?: string;
+  reminderSentAt?: string;
+}
+
+export interface StoredWorkflow {
+  sessionId: string;
+  stage: "idle" | "collecting" | "awaiting_confirmation" | "confirmed" | "handed_off";
+  draft: {
+    startsAt?: string;
+    email?: string;
+    name?: string;
+    phone?: string;
+    service?: string;
+    notes?: string;
+  };
+  appointmentId?: string;
+  handoffReason?: string;
+  confirmationTokenHash?: string;
+  confirmationExpiresAt?: string;
+  updatedAt: string;
+}
+
+export interface StoredShare {
+  token: string;
+  sessionId: string;
+  summary: string;
+  transcript: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt?: string;
+}
+
 /**
  * The full shared-state document. Everything that must hold across instances
- * lives here; workflow bookings keep their own durable file because they have
- * a separate consistency model and audit trail.
+ * lives here so memory/file/redis backends enforce the same semantics.
  */
 export interface StateDocument {
   rate: Record<string, StoredRateBucket>;
@@ -67,6 +119,9 @@ export interface StateDocument {
   realtime: Record<string, StoredRealtimeUsage>;
   accounts: Record<string, StoredAccount>;
   usage: Record<string, StoredUsage>;
+  workflows: Record<string, StoredWorkflow>;
+  appointments: StoredAppointment[];
+  shares: Record<string, StoredShare>;
   counters: Record<string, number>;
   samples: Record<string, number[]>;
 }
@@ -85,6 +140,16 @@ export interface StateBackend {
   write<T>(mutate: (document: StateDocument) => T | Promise<T>): Promise<Awaited<T>>;
   /** Clears one section, or the whole document when no section is given. */
   reset(section?: StateSection): Promise<void>;
+  /**
+   * Liveness of the backing store. Readiness may use this to fail closed when
+   * the configured backend cannot serve traffic.
+   */
+  health(): Promise<void>;
+  /**
+   * Executes `task` while holding a named cross-instance lock. The task must
+   * not reenter the same lock. Implementations own their lock strategy.
+   */
+  withLock<T>(key: string, task: () => Promise<T>): Promise<T>;
 }
 
 function dictionary<T>(): Record<string, T> {
@@ -102,6 +167,9 @@ export function emptyState(): StateDocument {
     realtime: dictionary<StoredRealtimeUsage>(),
     accounts: dictionary<StoredAccount>(),
     usage: dictionary<StoredUsage>(),
+    workflows: dictionary<StoredWorkflow>(),
+    appointments: [],
+    shares: dictionary<StoredShare>(),
     counters: dictionary<number>(),
     samples: dictionary<number[]>(),
   };
@@ -188,6 +256,12 @@ export function normalizeState(raw: unknown): StateDocument {
           typeof record.updatedAt === "string"
             ? record.updatedAt
             : new Date(0).toISOString(),
+        ...(typeof record.toolTokenHash === "string"
+          ? { toolTokenHash: record.toolTokenHash }
+          : {}),
+        ...(typeof record.toolTokenExpiresAt === "string"
+          ? { toolTokenExpiresAt: record.toolTokenExpiresAt }
+          : {}),
       };
     }
   }
@@ -253,6 +327,101 @@ export function normalizeState(raw: unknown): StateDocument {
   if (typeof counters === "object" && counters !== null && !Array.isArray(counters)) {
     for (const [key, value] of Object.entries(counters)) {
       state.counters[key] = Math.max(0, finite(value));
+    }
+  }
+
+  const workflows = source.workflows;
+  if (typeof workflows === "object" && workflows !== null && !Array.isArray(workflows)) {
+    for (const [key, value] of Object.entries(workflows)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      const stage = record.stage;
+      if (
+        typeof record.sessionId !== "string" ||
+        (stage !== "idle" && stage !== "collecting" && stage !== "awaiting_confirmation" && stage !== "confirmed" && stage !== "handed_off")
+      ) continue;
+      const draftRaw = (record.draft && typeof record.draft === "object") ? (record.draft as Record<string, unknown>) : {};
+      state.workflows[key] = {
+        sessionId: record.sessionId,
+        stage,
+        draft: {
+          ...(typeof draftRaw.startsAt === "string" ? { startsAt: draftRaw.startsAt } : {}),
+          ...(typeof draftRaw.email === "string" ? { email: draftRaw.email } : {}),
+          ...(typeof draftRaw.name === "string" ? { name: draftRaw.name } : {}),
+          ...(typeof draftRaw.phone === "string" ? { phone: draftRaw.phone } : {}),
+          ...(typeof draftRaw.service === "string" ? { service: draftRaw.service } : {}),
+          ...(typeof draftRaw.notes === "string" ? { notes: draftRaw.notes } : {}),
+        },
+        ...(typeof record.appointmentId === "string" ? { appointmentId: record.appointmentId } : {}),
+        ...(typeof record.handoffReason === "string" ? { handoffReason: record.handoffReason } : {}),
+        ...(typeof record.confirmationTokenHash === "string" ? { confirmationTokenHash: record.confirmationTokenHash } : {}),
+        ...(typeof record.confirmationExpiresAt === "string" ? { confirmationExpiresAt: record.confirmationExpiresAt } : {}),
+        updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : new Date(0).toISOString(),
+      };
+    }
+  }
+
+  if (Array.isArray(source.appointments)) {
+    for (const value of source.appointments) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      const status = record.status;
+      const sourceName = record.source;
+      const createdBy = record.createdBy;
+      if (
+        typeof record.id !== "string" ||
+        typeof record.confirmationCode !== "string" ||
+        typeof record.sessionId !== "string" ||
+        typeof record.startsAt !== "string" ||
+        typeof record.endsAt !== "string" ||
+        (status !== "confirmed" && status !== "cancelled") ||
+        (sourceName !== "sse" && sourceName !== "realtime" && sourceName !== "system") ||
+        (createdBy !== "sse" && createdBy !== "realtime" && createdBy !== "system")
+      ) continue;
+      state.appointments.push({
+        id: record.id,
+        confirmationCode: record.confirmationCode,
+        sessionId: record.sessionId,
+        startsAt: record.startsAt,
+        endsAt: record.endsAt,
+        ...(typeof record.email === "string" ? { email: record.email } : {}),
+        ...(typeof record.name === "string" ? { name: record.name } : {}),
+        ...(typeof record.phone === "string" ? { phone: record.phone } : {}),
+        ...(typeof record.service === "string" ? { service: record.service } : {}),
+        ...(typeof record.notes === "string" ? { notes: record.notes } : {}),
+        status,
+        createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date(0).toISOString(),
+        source: sourceName,
+        createdBy,
+        confirmedAt: typeof record.confirmedAt === "string" ? record.confirmedAt : typeof record.createdAt === "string" ? record.createdAt : new Date(0).toISOString(),
+        ...(typeof record.cancelledAt === "string" ? { cancelledAt: record.cancelledAt } : {}),
+        ...(record.cancelledBy === "sse" || record.cancelledBy === "realtime" || record.cancelledBy === "system" ? { cancelledBy: record.cancelledBy } : {}),
+        ...(typeof record.reminderAt === "string" ? { reminderAt: record.reminderAt } : {}),
+        ...(typeof record.reminderSentAt === "string" ? { reminderSentAt: record.reminderSentAt } : {}),
+      });
+    }
+  }
+
+  const shares = source.shares;
+  if (typeof shares === "object" && shares !== null && !Array.isArray(shares)) {
+    for (const [key, value] of Object.entries(shares)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      if (
+        typeof record.token !== "string" ||
+        typeof record.sessionId !== "string" ||
+        typeof record.summary !== "string" ||
+        typeof record.transcript !== "string"
+      ) continue;
+      state.shares[key] = {
+        token: record.token,
+        sessionId: record.sessionId,
+        summary: record.summary,
+        transcript: record.transcript,
+        createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date(0).toISOString(),
+        expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : new Date(0).toISOString(),
+        ...(typeof record.revokedAt === "string" ? { revokedAt: record.revokedAt } : {}),
+      };
     }
   }
 
