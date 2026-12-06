@@ -29,6 +29,8 @@ export type ErrorCode =
   | "LLM_FAILED"
   | "TTS_FAILED"
   | "REALTIME_FAILED"
+  | "REALTIME_TOKEN_REQUIRED"
+  | "REALTIME_TOKEN_INVALID"
   | "TURN_TIMEOUT";
 
 export type ErrorHeaders = Record<string, string>;
