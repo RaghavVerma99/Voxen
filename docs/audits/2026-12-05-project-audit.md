@@ -9,6 +9,8 @@
 | Runtime changes | None. This audit does not modify application behavior. |
 | Next document | [Roadmap / next plan](../roadmap.md) |
 
+> **Read first:** [Executive summary](#executive-summary) · [Scorecard](#scorecard) · [P0 findings](#findings) · [Roadmap](../roadmap.md)
+
 ## Verification status
 
 The audit was performed by reading the application, library, test, CI, and
