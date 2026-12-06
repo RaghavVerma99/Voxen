@@ -139,11 +139,16 @@ export function createRedisStateBackend(
     return raw === null ? emptyState() : parse(raw);
   }
 
-  async function acquire(store: RedisStateClient): Promise<string> {
+  async function acquire(
+    store: RedisStateClient,
+    lockKey: string,
+    ttlMs: number,
+    timeoutMs: number,
+  ): Promise<string> {
     const token = randomUUID();
-    const deadline = Date.now() + lockTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const reply = await store.set(lockKey, token, { nx: true, px: lockTtlMs });
+      const reply = await store.set(lockKey, token, { nx: true, px: ttlMs });
       if (reply === "OK") return token;
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
@@ -157,7 +162,7 @@ export function createRedisStateBackend(
     mutate: (document: StateDocument) => T | Promise<T>,
   ): Promise<Awaited<T>> {
     const store = await client();
-    const token = await acquire(store);
+    const token = await acquire(store, lockKey, lockTtlMs, lockTimeoutMs);
     // Keep the lock alive for slow writes. If renewal fails, the original TTL
     // still reclaims a crashed worker instead of deadlocking the app.
     const renewal = setInterval(() => {
@@ -200,6 +205,35 @@ export function createRedisStateBackend(
         }
         (document as unknown as Record<string, unknown>)[section] = fresh[section];
       });
+    },
+    async health(): Promise<void> {
+      // Any readable value proves the connection and key are reachable; a
+      // missing key simply means the store is empty, not that it is down.
+      const store = await client();
+      await store.get(stateKey);
+    },
+    async withLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+      const lockKey = `${stateKey}:lock:${key}`;
+      const token = await acquire(await client(), lockKey, lockTtlMs, lockTimeoutMs);
+      const renewal = setInterval(() => {
+        void client()
+          .then((store) =>
+            store.eval(RENEW_LOCK_SCRIPT, [lockKey], [token, String(lockTtlMs)]),
+          )
+          .catch(() => {});
+      }, renewEveryMs);
+      renewal.unref?.();
+      try {
+        return await task();
+      } finally {
+        clearInterval(renewal);
+        const store = await client();
+        try {
+          await store.eval(RELEASE_LOCK_SCRIPT, [lockKey], [token]);
+        } catch {
+          // Best effort: reclamation is handled by the lock TTL.
+        }
+      }
     },
     async close() {
       const redis = owned;
