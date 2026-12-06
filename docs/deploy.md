@@ -1,91 +1,152 @@
-# Deployable MVP runbook
+# Deploy Runbook (MVP)
 
-This is the smallest production-shaped deployment for the voice receptionist vertical.
+> Production-shaped deployment for the Voxen voice receptionist / booking vertical.
 
-## Prerequisites
+## At a glance
+
+| Item | Value |
+|---|---|
+| Runtime | Next.js app (Node 22) |
+| Recommended state | `STATE_BACKEND=redis` |
+| Required secrets | `OPENAI_API_KEY`, `ACCESS_CODE` (prod) |
+| Health | `GET /api/health` (live), `GET /api/ready` (ready) |
+| Admin | `/admin` + `GET /api/admin/operations` (`x-admin-key`) |
+
+## Deploy flow
+
+```mermaid
+flowchart LR
+  A[Configure env] --> B[Start Redis + App]
+  B --> C[/api/health OK/]
+  C --> D[/api/ready OK/]
+  D --> E[Open / and place test booking]
+  E --> F[Verify in /admin Operations]
+  F --> G[Enable monitoring / backups]
+```
+
+## 1) Prerequisites
 
 - Node.js 22+ (local) or Docker
-- An OpenAI API key
+- OpenAI API key
 - Redis 7+ (recommended for production/shared state)
-- A long `ACCESS_CODE` (or an explicit controlled-demo decision to set `ACCESS_CODE_DISABLED=true`)
+- Long `ACCESS_CODE` (or an explicit controlled-demo decision: `ACCESS_CODE_DISABLED=true`)
 
-## Configure
+## 2) Configure
 
-Copy `.env.example` values into your deployment environment (or `.env.local` for local Docker Compose).
+Copy `.env.example` to your deployment env (`.env.local` for local Compose) and set secrets.
 
-Minimum production config:
+<details open>
+<summary><strong>Minimum production config</strong></summary>
 
 ```env
 OPENAI_API_KEY=...
 ACCESS_CODE=...long-random-secret...
 NODE_ENV=production
 TRUST_PROXY_HOPS=1
+
 STATE_BACKEND=redis
 REDIS_URL=redis://redis:6379
 REDIS_STATE_KEY=voxen:prod
+
 WORKFLOW_ENABLED=true
 BUSINESS_NAME=...
 BUSINESS_TIMEZONE=UTC
 BUSINESS_SERVICES=consultation,demo,support
 ```
 
-Notes:
-- `ACCESS_CODE` is required in production unless `ACCESS_CODE_DISABLED=true`.
-- `REDIS_STATE_KEY` should be unique per deployment/environment.
-- `WORKFLOW_STORE_PATH` is only a legacy JSON import source. New workflow/appointments/shares are stored in `STATE_BACKEND`.
-- If you run `STATE_BACKEND=file`, mount a writable `/data` volume and set `STATE_STORE_PATH=/data/voxen-state.json`.
+</details>
 
-## Run with Docker Compose
+<details>
+<summary><strong>Config notes</strong></summary>
+
+- `ACCESS_CODE` is required in production unless `ACCESS_CODE_DISABLED=true`.
+- Use a unique `REDIS_STATE_KEY` per environment/deployment.
+- `WORKFLOW_STORE_PATH` is a **legacy import source** only. New workflow/appointments/shares live in `STATE_BACKEND`.
+- For `STATE_BACKEND=file`, mount writable `/data` and set `STATE_STORE_PATH=/data/voxen-state.json`.
+
+</details>
+
+## 3) Run (Docker Compose)
 
 ```bash
-cp .env.example .env.local   # then edit secrets
+cp .env.example .env.local   # edit secrets
 docker compose up --build
 ```
 
-The app listens on `http://localhost:3000`. Redis data is persisted in the `redis-data` volume.
+App: `http://localhost:3000`  
+Redis persistence: `redis-data` volume (AOF enabled in compose).
 
-## Health checks
+## 4) Verify
 
-- `GET /api/health` — liveness/process check.
-- `GET /api/ready` — readiness (AI configured, access configured, config valid, state backend healthy). Returns 503 when not ready.
-- `GET /api/metrics` — Prometheus metrics (protect this endpoint at the edge in public deployments).
-
-## Operator checks
-
-- Admin dashboard: `/admin` (requires `x-admin-key` / `ADMIN_KEY`).
-- Admin operations API: `GET /api/admin/operations` (admin key required) shows readiness, recent appointments, and handoffs.
-- Workflow state: `GET /api/workflow?session_id=...` (access-guarded).
-
-## Backup / restore
-
-### Redis (recommended)
-
-- Enable AOF/persistence (Compose does this with `--appendonly yes`).
-- Back up the Redis volume or use `redis-cli --rdb`/snapshot according to your platform.
-- Restore by restoring the Redis data volume before starting the app.
-
-### File state backend
-
-- Back up the `STATE_STORE_PATH` JSON file and its `.lock` directory's parent volume.
-- Restore by placing the JSON file on the mounted volume before start.
-
-### Legacy workflow import
-
-- If migrating from an old local workflow JSON file, place it at `WORKFLOW_STORE_PATH` and start with an empty/new state backend. The first workflow read/write imports it.
-- Keep the legacy file as a backup until you confirm appointments appear in `/admin`.
-
-## Rollback
-
-1. Stop the new app container.
-2. Start the previous image tag.
-3. Keep the same `REDIS_STATE_KEY`/state volume so session/workflow state remains intact.
-4. Verify `/api/ready` and a test booking flow.
-
-## Smoke test after deploy
+### Health checks
 
 ```bash
 curl -sS http://localhost:3000/api/health
 curl -sS http://localhost:3000/api/ready
 ```
 
-Then open `/`, complete one booking conversation, confirm it appears in `/admin` Operations/appointments, and test cancel/reschedule.
+| Endpoint | Meaning | Expected |
+|---|---|---|
+| `GET /api/health` | Process is up | `200` |
+| `GET /api/ready` | AI/config/access/state ready | `200` when ready, `503` with reason when not |
+| `GET /api/metrics` | Prometheus metrics | `200` (protect at edge) |
+
+### MVP smoke test (manual)
+
+- [ ] Open `/` and start a conversation.
+- [ ] Book an appointment (voice or text).
+- [ ] Confirm it appears in `/admin` → Operations / appointments.
+- [ ] Reschedule or cancel the appointment from the UI.
+- [ ] Confirm the change is reflected in `/admin`.
+
+## 5) Operate
+
+| Surface | Purpose |
+|---|---|
+| `/admin` | Accounts/billing + operations (readiness, handoffs, recent appointments) |
+| `GET /api/admin/operations` | Machine-readable operations snapshot (admin key required) |
+| `GET /api/workflow?session_id=...` | Session workflow/appointments (access-guarded) |
+
+## 6) Backup & restore
+
+<details>
+<summary><strong>Redis (recommended)</strong></summary>
+
+- Compose enables AOF (`--appendonly yes`).
+- Back up the Redis volume/snapshot per your platform.
+- Restore the Redis data volume before starting the app.
+
+</details>
+
+<details>
+<summary><strong>File state backend</strong></summary>
+
+- Back up `STATE_STORE_PATH` (and the same mounted volume).
+- Restore the file before app start.
+
+</details>
+
+<details>
+<summary><strong>Legacy workflow import</strong></summary>
+
+- Place the old workflow JSON at `WORKFLOW_STORE_PATH`.
+- Start against an empty/new state backend; first workflow read/write imports it.
+- Keep the old file until appointments appear in `/admin`.
+
+</details>
+
+## 7) Rollback
+
+1. Stop the new app container.
+2. Start the previous image tag.
+3. Keep the same `REDIS_STATE_KEY` / state volume.
+4. Verify `/api/ready` and run one booking smoke test.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `/api/ready` returns 503 | Missing/invalid env, access-code misconfig, or Redis/state backend unhealthy |
+| 401 from UI/API | `ACCESS_CODE` required; pass `x-access-code` / complete gate |
+| Admin dashboard empty | Verify `x-admin-key` / `ADMIN_KEY`; check `/api/admin/operations` response |
+| Appointments missing after migration | Confirm `WORKFLOW_STORE_PATH` points to legacy file and state backend was empty on first import |
