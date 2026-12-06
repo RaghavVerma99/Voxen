@@ -38,8 +38,13 @@ export async function GET(request: NextRequest) {
         tts: ttsProviderChain(),
       };
       payload.budget = await budgetSnapshot();
-      payload.sessions = stats.sessions;
-      if (config.workflowEnabled) payload.workflow = await workflowStats();
+      // Aggregate session/booking counts are operator-only. Callers with a
+      // session or account identity must be admins; access-code-only callers
+      // never receive global counts.
+      if (limits?.identity?.role === "admin") {
+        payload.sessions = stats.sessions;
+        if (config.workflowEnabled) payload.workflow = await workflowStats();
+      }
     }
 
     return jsonOk(

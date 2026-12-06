@@ -4,11 +4,7 @@ import { config } from "@/lib/config";
 import { guardRequest, rateLimitHeaders } from "@/lib/guard";
 import { jsonOk, toErrorResponse } from "@/lib/http";
 import { resolveSessionId } from "@/lib/validate";
-import {
-  getWorkflow,
-  listAppointments,
-  workflowStats,
-} from "@/lib/workflow-store";
+import { getWorkflow, listAppointments, workflowStats } from "@/lib/workflow-store";
 
 export const dynamic = "force-dynamic";
 
@@ -22,20 +18,30 @@ export async function GET(request: NextRequest) {
       request.headers.get("x-session-id") ??
         request.nextUrl.searchParams.get("session_id"),
     );
-    const [workflow, appointments, stats] = await Promise.all([
+    const [workflow, appointments] = await Promise.all([
       getWorkflow(sessionId),
       listAppointments(sessionId),
-      workflowStats(),
     ]);
+    const includeStats = limits.identity?.role === "admin";
+
+    const payload: Record<string, unknown> = {
+      session_id: sessionId,
+      enabled: config.workflowEnabled,
+      business: {
+        name: config.businessName,
+        timezone: config.businessTimezone,
+        services: config.businessServices,
+        appointmentMinutes: config.appointmentMinutes,
+      },
+      workflow,
+      appointments,
+    };
+    if (includeStats) {
+      payload.stats = await workflowStats();
+    }
 
     return jsonOk(
-      {
-        session_id: sessionId,
-        enabled: config.workflowEnabled,
-        workflow,
-        appointments,
-        stats,
-      },
+      payload,
       requestId,
       200,
       rateLimitHeaders(limits),

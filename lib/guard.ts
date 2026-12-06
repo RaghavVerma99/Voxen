@@ -4,7 +4,11 @@ import {
   consumeRequestBudget,
   releaseRequestBudget,
 } from "./billing";
-import { config, isProductionAccessMisconfigured } from "./config";
+import {
+  config,
+  configErrors,
+  isProductionAccessMisconfigured,
+} from "./config";
 import { AppError } from "./errors";
 import { identityFromRequest, type IdentityContext } from "./identity";
 import { logEvent } from "./logger";
@@ -114,6 +118,17 @@ export async function guardRequest(
     throw new AppError(
       "CONFIG_ERROR",
       `ACCESS_CODE must be set to at least ${config.minAccessCodeLength} characters in production.`,
+      503,
+      rateLimitHeaders(result),
+    );
+  }
+
+  const configProblems = configErrors();
+  if (configProblems.length > 0) {
+    logEvent("request.config_invalid", { route });
+    throw new AppError(
+      "CONFIG_ERROR",
+      configProblems[0],
       503,
       rateLimitHeaders(result),
     );
