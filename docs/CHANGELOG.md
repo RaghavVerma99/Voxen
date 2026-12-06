@@ -14,6 +14,15 @@ from `package.json` versioning.
 - Added [docs index](./README.md).
 - Linked the new audit and roadmap from the root `README.md` roadmap section.
 
+## 2026-12-06 (deployable MVP)
+
+- Guarded `POST /api/session` behind access/rate-limit checks and added route coverage.
+- Added session-scoped `GET/POST /api/appointments` for operator-safe cancel/reschedule actions.
+- Added admin operations API/UI for readiness, recent appointments, and handoff visibility.
+- Updated the voice UI to mint server sessions and expose appointment details with cancel/reschedule controls.
+- Added CI lint and Docker build smoke checks.
+- Documented deploy/runbook steps and clarified shared-state vs legacy workflow import config.
+
 ## 2026-12-05 (implementation)
 
 Implemented P0–P3 hardening from the audit/roadmap:
