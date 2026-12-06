@@ -141,12 +141,12 @@ Production fails closed when the access gate or required identity secret is miss
 | `REDIS_LOCK_TTL_MS` | `10000` | Lock expiry; renewed during long writes and reclaimed if a worker dies. |
 | `REDIS_LOCK_TIMEOUT_MS` | `5000` | Max wait to acquire the Redis write lock. |
 | `WORKFLOW_ENABLED` | `true` | `false` removes scheduling tools and the `workflow` event. |
-| `WORKFLOW_STORE_PATH` | `.data/voxen-workflow.json` | Atomic appointment store. |
+| `WORKFLOW_STORE_PATH` | `.data/voxen-workflow.json` | Legacy workflow JSON import source. New workflow data is stored in `STATE_BACKEND`. |
 | `APPOINTMENT_MINUTES` | `30` | Slot length and alignment. |
 | `CONFIRMATION_TTL_MS` | `600000` | Lifetime of a prepared appointment. |
 | `SHARE_TTL_MS` | `86400000` | Lifetime of a shareable transcript token. |
 
-Slots are future weekdays, 09:00–17:00 UTC. `STATE_BACKEND=file` shares caps on one host; `STATE_BACKEND=redis` shares one JSON document across machines. Set `REDIS_URL` (credentials belong in the URL, which is never logged) and a unique `REDIS_STATE_KEY` per deployment. Writes take a lock with a token-checked release and periodic renewal; a worker that dies is reclaimed when the TTL expires. Reads only touch Redis when selected, and connection or JSON errors fail closed instead of returning empty state. A corrupt state file or document fails closed. The workflow/appointment store remains a separate local atomic file, so multi-host workflow state still needs a shared volume.
+Slots are future weekdays, 09:00–17:00 UTC. `STATE_BACKEND=file` shares state on one host; `STATE_BACKEND=redis` shares one JSON document across machines. Set `REDIS_URL` (credentials belong in the URL, which is never logged) and a unique `REDIS_STATE_KEY` per deployment. Writes take a lock with a token-checked release and periodic renewal; a worker that dies is reclaimed when the TTL expires. Reads only touch Redis when selected, and connection or JSON errors fail closed instead of returning empty state. A corrupt state file or document fails closed. Workflow/appointments/shares are stored in the same shared state backend; `WORKFLOW_STORE_PATH` is only imported once when the backend has no workflow data yet.
 
 ### Realtime and eval tracing
 
@@ -181,6 +181,7 @@ All JSON responses set `cache-control: no-store` and `x-request-id`. Guarded rou
 | `POST /api/voice/stream` | Same multipart fields | `text/event-stream`. |
 | `GET /api/history` | `x-session-id` header or `?session_id=` | `{ session_id, history }`. |
 | `POST /api/reset` | `{ session_id }` | `{ status: "ok", session_id }`. |
+| `POST /api/session` | none | `{ session_id }` minted by the server (rate-limited/access-guarded). |
 
 An invalid `audio_duration` fails before STT or budget reservation. Blocking routes exist for clients that cannot consume SSE.
 
@@ -188,7 +189,8 @@ An invalid `audio_duration` fails before STT or budget reservation. Blocking rou
 
 | Route | Notes |
 | --- | --- |
-| `GET /api/workflow` | Persisted workflow state, appointments, and stats. |
+| `GET /api/workflow` | Persisted workflow state, appointments, business profile, and admin-only stats. |
+| `GET/POST /api/appointments` | List or cancel/reschedule the current session's appointments. |
 | `POST /api/workflow/summary` | Deterministic summary plus a share token and URL. |
 | `POST /api/workflow/share/revoke` | Owner-only share revocation. |
 | `GET /api/transcript/{token}` | Expiring shared transcript; omits the session id. |
@@ -198,6 +200,7 @@ An invalid `audio_duration` fails before STT or budget reservation. Blocking rou
 | `PATCH /api/admin/accounts` | Update plan, status, or role. |
 | `GET /api/admin/usage` | Usage rows and totals. |
 | `GET /api/admin/billing` | Invoice-style plan, request, and Realtime totals. |
+| `GET /api/admin/operations` | Readiness, recent appointments, and handoff queue for operators. |
 | `POST /api/realtime/token` | Short-lived client secret and active tool schemas. |
 | `POST /api/realtime/tool` | Guarded execution of advertised tools. |
 | `POST /api/realtime/turn` | Commit the final live turn and refresh workflow state. |
@@ -275,7 +278,7 @@ npm run eval:live      # score labeled live traces
 npm run eval:baseline  # regenerate evals/baseline.json
 ```
 
-Unit tests need no API key or network. `npm run test:redis` skips unless `REDIS_INTEGRATION=1` and `REDIS_URL` are set; CI starts a Redis service and runs it. Playwright mocks the OpenAI/app routes and runs the real browser client on port 3100 with a placeholder key, Realtime enabled, and access codes disabled. CI runs `npm ci`, `npm run audit`, typecheck, unit tests, the Redis integration check, `npm run eval:gate`, build, and Playwright. On Windows PowerShell, use `npm.cmd`.
+Unit tests need no API key or network. `npm run test:redis` skips unless `REDIS_INTEGRATION=1` and `REDIS_URL` are set; CI starts a Redis service and runs it. Playwright mocks the OpenAI/app routes and runs the real browser client on port 3100 with a placeholder key, Realtime enabled, and access codes disabled. CI runs `npm ci`, `npm run audit`, lint, typecheck, unit tests, the Redis integration check, `npm run eval:gate`, build, Playwright, and a Docker build smoke. On Windows PowerShell, use `npm.cmd`.
 
 The bundled offline eval reports **pass@1=55%, pass@5=100%**. `eval:gate` enforces `evals/thresholds.json` and `evals/baseline.json`; regenerate the baseline only after an intentional quality change.
 
@@ -292,7 +295,7 @@ docker build -t voxen .
 docker run --env-file .env.local -p 3000:3000 voxen
 ```
 
-Set production secrets before starting, especially `OPENAI_API_KEY` and either a long `ACCESS_CODE` or `REQUIRE_ACCESS_CODE=false`. Mount a writable volume for `/data` (uid 1001) and set `WORKFLOW_STORE_PATH`. For local multi-instance caps use `STATE_BACKEND=file` with `STATE_STORE_PATH=/data/voxen-state.json`; for multiple machines use `STATE_BACKEND=redis` with `REDIS_URL` and a deployment-specific `REDIS_STATE_KEY`. The Redis backend needs no writable state volume, but workflow state still lives in the mounted file.
+Set production secrets before starting, especially `OPENAI_API_KEY` and either a long `ACCESS_CODE` or `REQUIRE_ACCESS_CODE=false`. For local multi-instance caps use `STATE_BACKEND=file` with `STATE_STORE_PATH=/data/voxen-state.json` on a writable `/data` volume (uid 1001). For multiple machines use `STATE_BACKEND=redis` with `REDIS_URL` and a deployment-specific `REDIS_STATE_KEY`. With Redis, workflow/appointments/shares live in Redis; keep `/data` mounted only if you need to import legacy `WORKFLOW_STORE_PATH` data or keep a file-state fallback. See [`docs/deploy.md`](docs/deploy.md) for the MVP runbook.
 
 Production checklist:
 
