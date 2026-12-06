@@ -10,6 +10,7 @@ runtime app.
   `ea8712f` (v1.1.0).
 - [Next plan / roadmap](./roadmap.md) — prioritized workstreams, release
   mapping, acceptance criteria, and KPIs derived from the audit.
+- [Deployable MVP runbook](./deploy.md) — production-shaped deploy, health checks, backup, and rollback notes.
 - [Docs changelog](./CHANGELOG.md) — dated record of documentation changes.
 
 ## How to use these docs
