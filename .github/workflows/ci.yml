@@ -32,6 +32,9 @@ jobs:
       - name: Audit production dependencies
         run: npm run audit
 
+      - name: Lint
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 
