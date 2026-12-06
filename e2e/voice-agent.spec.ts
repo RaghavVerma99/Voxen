@@ -45,7 +45,7 @@ async function startLive(page: Page, hooks: LiveHooks = {}) {
     }),
   );
   await page.route("**/api/realtime/token", (route) =>
-    fulfillJson(route, { value: "ek_test" }),
+    fulfillJson(route, { value: "ek_test", tool_token: "rt_test_tool_token" }),
   );
   await page.route("**/api/realtime/tool", (route) => {
     toolBody = route.request().postDataJSON() as Record<string, unknown>;

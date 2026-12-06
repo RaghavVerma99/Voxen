@@ -15,7 +15,7 @@ let counter = 0;
 
 function session(): string {
   counter += 1;
-  return `realtime-session-${counter}`;
+  return `realtime-session-${counter}-000000`;
 }
 
 function request(path: string, body: unknown): NextRequest {
@@ -105,6 +105,8 @@ describe("realtime token route", () => {
       "prepare_appointment",
       "confirm_appointment",
       "cancel_appointment",
+      "reschedule_appointment",
+      "list_my_appointments",
       "handoff_to_human",
     ]);
     expect(policy.session.tools?.[0]).toMatchObject({ type: "function" });

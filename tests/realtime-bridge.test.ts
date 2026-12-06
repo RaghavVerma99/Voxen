@@ -8,6 +8,7 @@ import { POST as postTool } from "@/app/api/realtime/tool/route";
 import { POST as postTurn } from "@/app/api/realtime/turn/route";
 import { config } from "@/lib/config";
 import { reset } from "@/lib/conversation";
+import { mintRealtimeToolToken } from "@/lib/realtime-budget";
 import { resetTelemetry, telemetrySnapshot } from "@/lib/telemetry";
 import { getWorkflow } from "@/lib/workflow-store";
 
@@ -16,7 +17,7 @@ let counter = 0;
 
 function session(): string {
   counter += 1;
-  return `bridge-session-${counter}`;
+  return `bridge-session-${counter}-00000000`;
 }
 
 function request(path: string, body: unknown): NextRequest {
@@ -50,10 +51,12 @@ afterAll(async () => {
 describe("realtime tool route", () => {
   it("executes allowed tools against the server-owned session", async () => {
     const id = session();
+    const toolToken = await mintRealtimeToolToken(id);
     const response = await postTool(
       request("/api/realtime/tool", {
         session_id: id,
         call_id: "call-1",
+        realtime_token: toolToken,
         name: "handoff_to_human",
         arguments: '{"reason":"Live caller requested a person"}',
       }),
@@ -75,10 +78,13 @@ describe("realtime tool route", () => {
   });
 
   it("rejects unknown tools and disabled Realtime", async () => {
+    const unknownSession = session();
+    const unknownToken = await mintRealtimeToolToken(unknownSession);
     const unknown = await postTool(
       request("/api/realtime/tool", {
-        session_id: session(),
+        session_id: unknownSession,
         call_id: "call-1",
+        realtime_token: unknownToken,
         name: "drop_database",
         arguments: "{}",
       }),
@@ -98,6 +104,35 @@ describe("realtime tool route", () => {
       }),
     );
     expect(disabled.status).toBe(503);
+  });
+
+  it("requires a valid session-scoped tool token", async () => {
+    const missing = await postTool(
+      request("/api/realtime/tool", {
+        session_id: session(),
+        call_id: "call-3",
+        name: "handoff_to_human",
+        arguments: "{}",
+      }),
+    );
+    expect(missing.status).toBe(401);
+    expect(await bodyOf(missing)).toMatchObject({
+      detail: { error_code: "REALTIME_TOKEN_REQUIRED" },
+    });
+
+    const wrong = await postTool(
+      request("/api/realtime/tool", {
+        session_id: session(),
+        call_id: "call-4",
+        realtime_token: "not-a-real-token",
+        name: "handoff_to_human",
+        arguments: "{}",
+      }),
+    );
+    expect(wrong.status).toBe(401);
+    expect(await bodyOf(wrong)).toMatchObject({
+      detail: { error_code: "REALTIME_TOKEN_INVALID" },
+    });
   });
 });
 
