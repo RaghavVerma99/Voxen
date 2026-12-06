@@ -315,14 +315,30 @@ proxy.ts               CSP nonce and document policy
 evals/                 dataset, thresholds, and committed baseline
 scripts/               eval runner and standalone launcher
 tests/ e2e/            Vitest and Playwright suites
+docs/                  audit, roadmap, and documentation changelog
 Dockerfile next.config.mjs vitest.config.mts playwright.config.ts
 .github/workflows/ci.yml
 ```
 
 ## Roadmap
 
-1. Remote workflow state: shared appointment store and a Postgres `StateBackend` option.
-2. Payment provider integration: checkout, webhooks, and invoice finalization.
-3. Workflow depth: rescheduling, reminders, and support handoff records.
-4. Realtime hardening: broader browser matrix and measured latency targets.
-5. Eval breadth: more labeled live scenarios and provider-specific baselines.
+The detailed, prioritized plan — with acceptance criteria, release mapping,
+and KPIs — lives in [`docs/roadmap.md`](docs/roadmap.md). It is based on the
+[2026-12-05 project audit](docs/audits/2026-12-05-project-audit.md).
+
+Near-term priority is hardening before new surface area:
+
+1. Correctness and tenancy: awaited reset, session-scoped cancellation, strong
+   confirmation codes, minimum session-id entropy, safe telemetry writes, and
+   streaming failure cleanup.
+2. State readiness and operator safety: backend health in `/api/ready`, config
+   validation, container data paths, and CI lint/coverage gates.
+3. Distributed state: shared workflow/appointment store, distributed session
+   and slot locks, and a Postgres `StateBackend` option.
+4. Identity and Realtime hardening: a coherent browser identity model, scoped
+   and metered live tool calls, audio enforcement, and TTS reuse.
+5. Product depth: rescheduling, reminders, payment webhooks, and broader
+   labeled live evals.
+
+See [`docs/`](docs/README.md) for the audit, plan, and documentation
+changelog.
