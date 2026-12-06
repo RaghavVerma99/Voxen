@@ -124,6 +124,9 @@ async function runTurn(
   const audioGate = new Promise<void>((resolve) => {
     unlockAudio = resolve;
   });
+  // Set false if the turn fails before `done`. Queued narration then drains
+  // without emitting audio, which releases its promises instead of leaking.
+  let allowAudio = true;
 
   const queueAudio = (text: string): void => {
     if (options.speak === false) return;
@@ -136,13 +139,13 @@ async function runTurn(
       try {
         const audio = await synthesizeSpeech(chunk, options.signal);
         await audioGate;
-        if (!options.signal.aborted) {
+        if (!options.signal.aborted && allowAudio) {
           // Assign the index at send time, after earlier chunks have finished,
           // so a failed sentence cannot leave a gap that stalls playback.
           options.send("audio", { index: audioIndex, audio });
           audioIndex += 1;
           options.trace?.milestone("first_audio");
-          incrementCounter("audio.sentences");
+          void incrementCounter("audio.sentences").catch(() => {});
         }
       } catch (err) {
         if (options.signal.aborted) return;
@@ -157,59 +160,67 @@ async function runTurn(
     });
   };
 
-  const endLlm = options.trace?.stage("llm");
-  let reply: string;
   try {
-    reply = await streamResponse(
-      await buildRequestMessages(options.sessionId, options.userContent),
-      {
-        signal: options.signal,
-        onDelta: (delta) => {
-          options.trace?.milestone("first_delta");
-          options.send("delta", { text: delta });
-          for (const chunk of chunker.push(delta)) queueAudio(chunk);
+    const endLlm = options.trace?.stage("llm");
+    let reply: string;
+    try {
+      reply = await streamResponse(
+        await buildRequestMessages(options.sessionId, options.userContent),
+        {
+          signal: options.signal,
+          onDelta: (delta) => {
+            options.trace?.milestone("first_delta");
+            options.send("delta", { text: delta });
+            for (const chunk of chunker.push(delta)) queueAudio(chunk);
+          },
+          onToolCall: (name) => observed.toolCalls.push(name),
         },
-        onToolCall: (name) => observed.toolCalls.push(name),
-      },
-      { sessionId: options.sessionId, source: "sse" },
-    );
-  } finally {
-    endLlm?.();
-  }
+        { sessionId: options.sessionId, source: "sse" },
+      );
+    } finally {
+      endLlm?.();
+    }
 
-  for (const chunk of chunker.flush()) queueAudio(chunk);
+    for (const chunk of chunker.flush()) queueAudio(chunk);
 
-  // A cancelled turn is never committed, so client and server agree on what
-  // happened even if the user stops generation midway.
-  if (!options.signal.aborted) {
-    await appendTurn(options.sessionId, options.userContent, reply);
-    options.send("done", {
-      session_id: options.sessionId,
-      reply,
-      history: await getHistory(options.sessionId),
-      spoken: options.speak !== false,
-    });
-    unlockAudio();
-    options.trace?.milestone("done");
+    // A cancelled turn is never committed, so client and server agree on what
+    // happened even if the user stops generation midway.
+    if (!options.signal.aborted) {
+      await appendTurn(options.sessionId, options.userContent, reply);
+      options.send("done", {
+        session_id: options.sessionId,
+        reply,
+        history: await getHistory(options.sessionId),
+        spoken: options.speak !== false,
+      });
+      unlockAudio();
+      options.trace?.milestone("done");
 
-    if (config.workflowEnabled) {
-      try {
-        const [workflow, appointments] = await Promise.all([
-          getWorkflow(options.sessionId),
-          listAppointments(options.sessionId),
-        ]);
-        options.send("workflow", { workflow, appointments });
-      } catch (err) {
-        // The turn is already committed; a state refresh must not fail it.
-        logWarning("workflow.state_unavailable", {
-          requestId: options.requestId,
-          message: errorMessage(err),
-        });
+      if (config.workflowEnabled) {
+        try {
+          const [workflow, appointments] = await Promise.all([
+            getWorkflow(options.sessionId),
+            listAppointments(options.sessionId),
+          ]);
+          options.send("workflow", { workflow, appointments });
+        } catch (err) {
+          // The turn is already committed; a state refresh must not fail it.
+          logWarning("workflow.state_unavailable", {
+            requestId: options.requestId,
+            message: errorMessage(err),
+          });
+        }
       }
     }
-  }
 
-  return { reply, audioChain, unlockAudio };
+    return { reply, audioChain, unlockAudio };
+  } catch (err) {
+    // Nothing will be spoken for a failed turn. Release any TTS task waiting
+    // on the audio gate so it can settle instead of retaining memory forever.
+    allowAudio = false;
+    unlockAudio();
+    throw err;
+  }
 }
 
 function abortError(): Error {
