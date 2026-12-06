@@ -10,7 +10,6 @@ services:
       STATE_BACKEND: redis
       REDIS_URL: redis://redis:6379
       WORKFLOW_STORE_PATH: /data/voxen-workflow.json
-      STATE_STORE_PATH: /data/voxen-state.json
     volumes:
       - voxen-data:/data
     depends_on:
