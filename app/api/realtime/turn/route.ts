@@ -126,7 +126,9 @@ export async function POST(request: NextRequest) {
 
       if (userText) await addMessage(sessionId, "user", userText);
       if (assistantText) await addMessage(sessionId, "assistant", assistantText);
-      if (interrupted) incrementCounter("realtime.interrupted");
+      if (interrupted) {
+        void incrementCounter("realtime.interrupted").catch(() => {});
+      }
 
       trace.milestone("complete");
       const snapshot = trace.finish();
