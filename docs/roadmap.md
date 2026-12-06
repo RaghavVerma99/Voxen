@@ -176,3 +176,17 @@ Track these from the existing telemetry; add only what is missing.
 4. This roadmap and the [docs changelog](./CHANGELOG.md) updated.
 5. No new unhandled-rejection path and no new whole-document write on a hot
    path.
+
+---
+
+## Deployable MVP status (2026-12-06)
+
+Delivered for the voice receptionist/booking vertical:
+
+- Session minting is access/rate-limit guarded (`POST /api/session`) and the UI bootstraps server-owned sessions.
+- Session appointment management API supports list/cancel/reschedule for the owning session.
+- Admin operations surface exposes readiness, recent appointments, and handoffs (`/api/admin/operations` + `/admin`).
+- CI includes lint and a Docker build smoke check.
+- Deploy/runbook docs cover Redis-backed state, health checks, backup/restore, and rollback.
+
+Remaining next steps: production auth/tenancy hardening beyond the shared access gate, real telephony/SMS channel, and durable external calendar/CRM integration.
