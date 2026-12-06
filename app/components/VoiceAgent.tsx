@@ -418,6 +418,7 @@ export default function VoiceAgent() {
         body: JSON.stringify({
           session_id: sessionRef.current,
           call_id: call.callId,
+          realtime_token: liveRef.current?.getToolToken() ?? "",
           name: call.name,
           arguments: call.argumentsJson,
         }),

@@ -16,6 +16,7 @@ import { errorMessage, logWarning, redactSessionId } from "@/lib/logger";
 import {
   releaseRealtimeSession,
   startRealtimeSession,
+  mintRealtimeToolToken,
 } from "@/lib/realtime-budget";
 import { activeToolSchemas } from "@/lib/tools";
 import { resolveSessionId } from "@/lib/validate";
@@ -126,6 +127,7 @@ export async function POST(request: NextRequest) {
         : typeof expiresAt === "number" && Number.isFinite(expiresAt)
           ? new Date(expiresAt * 1_000).toISOString()
           : undefined;
+    const toolToken = await mintRealtimeToolToken(sessionId);
 
     return jsonOk(
       {
@@ -133,6 +135,7 @@ export async function POST(request: NextRequest) {
         ...(normalizedExpiry ? { expires_at: normalizedExpiry } : {}),
         session_id: sessionId,
         model: config.realtimeModel,
+        tool_token: toolToken,
         limits: {
           audio_seconds: config.realtimeMaxAudioSeconds,
           output_tokens: config.realtimeMaxOutputTokens,

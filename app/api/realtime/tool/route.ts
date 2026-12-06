@@ -5,12 +5,17 @@ import { config } from "@/lib/config";
 import { AppError } from "@/lib/errors";
 import { guardRequest, rateLimitHeaders } from "@/lib/guard";
 import { jsonOk, toErrorResponse } from "@/lib/http";
-import { activeToolSchemas, runTool } from "@/lib/tools";
+import {
+  activeToolSchemas,
+  runTool,
+} from "@/lib/tools";
+import { hasValidRealtimeToolToken } from "@/lib/realtime-budget";
 import { requireSessionId } from "@/lib/validate";
 
 interface ToolBody {
   session_id?: unknown;
   call_id?: unknown;
+  realtime_token?: unknown;
   name?: unknown;
   arguments?: unknown;
 }
@@ -44,11 +49,27 @@ export async function POST(request: NextRequest) {
       typeof body.name === "string" && body.name.trim()
         ? body.name.trim()
         : "";
+    const realtimeToken =
+      typeof body.realtime_token === "string" ? body.realtime_token.trim() : "";
     if (!callId || !name) {
       throw new AppError(
         "INVALID_BODY",
         "A call id and tool name are required.",
         400,
+      );
+    }
+    if (!realtimeToken) {
+      throw new AppError(
+        "REALTIME_TOKEN_REQUIRED",
+        "A valid realtime token is required to execute tools.",
+        401,
+      );
+    }
+    if (!(await hasValidRealtimeToolToken(sessionId, realtimeToken))) {
+      throw new AppError(
+        "REALTIME_TOKEN_INVALID",
+        "The realtime token is invalid or has expired.",
+        401,
       );
     }
 

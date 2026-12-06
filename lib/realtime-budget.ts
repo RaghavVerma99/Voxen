@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { meterRealtimeUsage } from "./billing";
 import { config } from "./config";
 import { AppError } from "./errors";
@@ -64,6 +65,55 @@ export async function releaseRealtimeSession(sessionId: string): Promise<void> {
 
 function validNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** Fixed-length SHA-256 hex hashes can be compared with a constant-time check. */
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function sameTokenHash(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+}
+
+/**
+ * Mints a one-time, session-scoped token that authorizes tool execution. The
+ * hash stays server-side; the raw token is returned once to the browser and can
+ * only be used against the session it was minted for.
+ */
+export async function mintRealtimeToolToken(
+  sessionId: string,
+  ttlMs?: number,
+): Promise<string> {
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + Math.max(0, ttlMs ?? config.realtimeToolTokenTtlMs)).toISOString();
+  await stateBackend().write((document) => {
+    const record = get(document, sessionId);
+    record.toolTokenHash = hashToken(token);
+    record.toolTokenExpiresAt = expiresAt;
+    return { ...record };
+  });
+  return token;
+}
+
+/**
+ * True only for the session that minted the token and only before it expires.
+ */
+export async function hasValidRealtimeToolToken(
+  sessionId: string,
+  token: string,
+): Promise<boolean> {
+  const record = await stateBackend().read((document) =>
+    document.realtime[sessionId] ?? null,
+  );
+  if (!record) return false;
+  const expiresAt = record.toolTokenExpiresAt
+    ? Date.parse(record.toolTokenExpiresAt)
+    : Number.NaN;
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return false;
+  return sameTokenHash(hashToken(token), record.toolTokenHash ?? "");
 }
 
 /**

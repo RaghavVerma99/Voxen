@@ -40,6 +40,7 @@ export interface RealtimeSessionHandlers {
 
 interface TokenPayload {
   value?: unknown;
+  tool_token?: unknown;
 }
 
 interface StartOptions {
@@ -64,6 +65,7 @@ export class RealtimeVoiceSession {
   private accessCode = "";
   private tokenMinted = false;
   private closedNotified = false;
+  private toolToken = "";
 
   private pendingCalls: RealtimeFunctionCallPayload[] = [];
   private toolRound = 0;
@@ -256,7 +258,16 @@ export class RealtimeVoiceSession {
     if (typeof payload.value !== "string" || !payload.value) {
       throw new Error("The Realtime token service returned an empty secret.");
     }
+    this.toolToken =
+      typeof payload.tool_token === "string" && payload.tool_token
+        ? payload.tool_token
+        : "";
     return payload.value;
+  }
+
+  /** Returns the session-scoped tool token for the current live session. */
+  getToolToken(): string {
+    return this.toolToken;
   }
 
   private async reportUsage(audioSeconds: number): Promise<void> {
