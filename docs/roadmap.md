@@ -8,12 +8,28 @@
 | Planning horizon | Phases 0–4, roughly one quarter of focused work |
 | Owner | Unassigned — assign per phase before starting |
 
-This plan converts the audit findings into sequenced work. It is ordered by
-**risk reduction first, product surface second**. Do not start Phase 3 features
-while Phase 0 correctness and tenancy fixes are open.
+This plan converts the audit findings into sequenced work. Order: **risk reduction first, product surface second**.
 
-Effort sizes: **S** ≈ half a day, **M** ≈ 1–2 days, **L** ≈ 3–5 days,
-**XL** ≈ 1–2 weeks.
+## Status dashboard
+
+| Phase | Focus | Status |
+|---|---|---|
+| Phase 0 | Correctness & tenancy hardening | ✅ Core items implemented |
+| Phase 1 | State readiness & operator safety | ✅ Core items implemented |
+| Phase 2 | Distributed state / multi-instance correctness | 🟡 Partially implemented (shared state + locks; deeper scale work remains) |
+| Phase 3 | Identity, Realtime hardening, product depth | 🟡 Partially implemented (Realtime/tool scoping + receptionist depth) |
+| Phase 4 | Monetization & scale follow-through | ⏳ Not started |
+| MVP ops | Deployable receptionist MVP | ✅ Delivered (see [status](#deployable-mvp-status-2026-12-06)) |
+
+<details>
+<summary><strong>Effort sizes</strong></summary>
+
+- **S** ≈ half a day
+- **M** ≈ 1–2 days
+- **L** ≈ 3–5 days
+- **XL** ≈ 1–2 weeks
+
+</details>
 
 ---
 
@@ -181,12 +197,16 @@ Track these from the existing telemetry; add only what is missing.
 
 ## Deployable MVP status (2026-12-06)
 
-Delivered for the voice receptionist/booking vertical:
+**Delivered (voice receptionist / booking vertical):**
 
-- Session minting is access/rate-limit guarded (`POST /api/session`) and the UI bootstraps server-owned sessions.
-- Session appointment management API supports list/cancel/reschedule for the owning session.
-- Admin operations surface exposes readiness, recent appointments, and handoffs (`/api/admin/operations` + `/admin`).
-- CI includes lint and a Docker build smoke check.
-- Deploy/runbook docs cover Redis-backed state, health checks, backup/restore, and rollback.
+- [x] Guarded session minting (`POST /api/session`) + server-session bootstrap in UI
+- [x] Session-scoped appointment API (list/cancel/reschedule)
+- [x] Admin operations (readiness, recent appointments, handoffs) in API + `/admin`
+- [x] CI lint + Docker build smoke
+- [x] Deploy runbook (Redis state, health checks, backup/restore, rollback)
 
-Remaining next steps: production auth/tenancy hardening beyond the shared access gate, real telephony/SMS channel, and durable external calendar/CRM integration.
+**Next up:**
+
+- [ ] Production auth/tenancy beyond shared access gate
+- [ ] Real telephony/SMS channel
+- [ ] Durable external calendar/CRM integration
