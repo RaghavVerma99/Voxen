@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  createMemoryStateBackend,
+  type StateBackend,
+  useStateBackendForTests,
+} from "@/lib/state";
+import {
   incrementCounter,
   recordTiming,
   resetTelemetry,
@@ -72,6 +77,49 @@ describe("turn telemetry", () => {
     expect(metrics.timings["turn.total"].p50).toBe(740);
     expect(metrics.timings["stage.stt"].p50).toBe(140);
     expect(metrics.counters["turn.transport.realtime"]).toBe(1);
+  });
+
+  it("treats a failing backend as best-effort telemetry", async () => {
+    const rejecting: StateBackend = {
+      name: "memory",
+      read: async () => {
+        throw new Error("backend down");
+      },
+      write: async () => {
+        throw new Error("backend down");
+      },
+      reset: async () => {
+        throw new Error("backend down");
+      },
+      health: async () => {
+        throw new Error("backend down");
+      },
+      withLock: async <T>(_key: string, _task: () => Promise<T>) => {
+        throw new Error("backend down");
+      },
+    };
+    useStateBackendForTests(rejecting);
+
+    const rejections: unknown[] = [];
+    const onRejection = (err: unknown): void => {
+      rejections.push(err);
+    };
+    process.on("unhandledRejection", onRejection);
+
+    try {
+      const trace = startTurnTrace({
+        requestId: "rejecting-backend",
+        transport: "sse",
+        replay: { stagesMs: { llm: 5 } },
+      });
+      trace.finish();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", onRejection);
+      useStateBackendForTests(createMemoryStateBackend());
+    }
+
+    expect(rejections).toEqual([]);
   });
 
   it("freezes the total and records outcome counters on finish", async () => {

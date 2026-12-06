@@ -28,7 +28,7 @@ const mockSynthesize = vi.mocked(provider.synthesizeSpeech);
 let sessionCounter = 0;
 function nextSession(): string {
   sessionCounter += 1;
-  return `stream-session-${sessionCounter}`;
+  return `stream-session-${sessionCounter}-00000000`;
 }
 
 function chatStreamRequest(body: unknown): NextRequest {
@@ -177,6 +177,33 @@ describe("chat stream", () => {
     });
     expect(await getHistory(sessionId)).toEqual([]);
     expect((await budgetSnapshot()).used).toBe(before);
+  });
+
+  it("releases queued speech when the model fails mid-turn", async () => {
+    const sessionId = nextSession();
+    mockStream.mockImplementation(
+      async (_messages: unknown, handlers: StreamHandlers) => {
+        handlers.onDelta("Hello there. ");
+        throw new AppError("LLM_FAILED", "down", 502);
+      },
+    );
+
+    const events: string[] = [];
+    await expect(
+      streamTurn({
+        sessionId,
+        userContent: "hi",
+        requestId: "failed-turn",
+        signal: new AbortController().signal,
+        send: (event) => events.push(event),
+      }),
+    ).rejects.toThrow();
+
+    // The gate is released on failure; give the queued TTS task a tick to
+    // settle, then assert it deliberately emits nothing.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).not.toContain("audio");
+    expect(await getHistory(sessionId)).toEqual([]);
   });
 
   it("commits and sends done without waiting for speech", async () => {

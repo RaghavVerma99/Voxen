@@ -6,6 +6,7 @@ import { config } from "@/lib/config";
 import { getHistory } from "@/lib/conversation";
 import { AppError } from "@/lib/errors";
 import { budgetSnapshot } from "@/lib/ratelimit";
+import { type StateBackend, createMemoryStateBackend, useStateBackendForTests } from "@/lib/state";
 
 vi.mock("@/lib/ai", () => ({
   ensureAiConfigured: vi.fn(),
@@ -29,7 +30,7 @@ let sessionCounter = 0;
 
 function nextSession(): string {
   sessionCounter += 1;
-  return `test-session-${sessionCounter}`;
+  return `test-session-${sessionCounter}-00000000`;
 }
 
 function requestHeaders(code?: string): Record<string, string> {
@@ -139,7 +140,9 @@ describe("health", () => {
         tts: ["realtime", "speech"],
       });
       expect(body.budget).toMatchObject({ limit: config.dailyRequestBudget });
-      expect(typeof body.sessions).toBe("number");
+      // Global session/booking counts are operator-only and are not part of
+      // the anonymous or access-code detail response.
+      expect(body.sessions).toBeUndefined();
     } finally {
       config.openaiApiKey = originalKey;
     }
@@ -216,6 +219,61 @@ describe("ready", () => {
     }
   });
 
+  it("fails readiness when the state backend is unreachable", async () => {
+    useStateBackendForTests({
+      name: "memory",
+      async read() {
+        throw new Error("backend down");
+      },
+      async write() {
+        throw new Error("backend down");
+      },
+      async reset() {
+        throw new Error("backend down");
+      },
+      async health() {
+        throw new Error("backend down");
+      },
+      async withLock<T>(_key: string, _task: () => Promise<T>): Promise<T> {
+        throw new Error("backend down");
+      },
+    } as StateBackend);
+
+    const originalKey = config.openaiApiKey;
+    config.openaiApiKey = "test-key";
+
+    try {
+      const response = await getReady();
+      expect(response.status).toBe(503);
+      expect(await bodyOf(response)).toMatchObject({
+        status: "not_ready",
+        reason: "state_backend_unavailable",
+      });
+    } finally {
+      config.openaiApiKey = originalKey;
+      useStateBackendForTests(createMemoryStateBackend());
+    }
+  });
+
+  it("fails readiness when a numeric setting is out of range", async () => {
+    const original = config.appointmentMinutes;
+    config.appointmentMinutes = 0;
+    const originalKey = config.openaiApiKey;
+    config.openaiApiKey = "test-key";
+
+    try {
+      const response = await getReady();
+      expect(response.status).toBe(503);
+      expect(await bodyOf(response)).toMatchObject({
+        status: "not_ready",
+        reason: "invalid_config",
+      });
+    } finally {
+      config.appointmentMinutes = original;
+      config.openaiApiKey = originalKey;
+    }
+  });
+
   it("fails readiness in production without a usable access gate", async () => {
     const originalKey = config.openaiApiKey;
     const originalProduction = config.isProduction;
@@ -285,6 +343,15 @@ describe("chat", () => {
     expect(detailOf(await bodyOf(response)).error_code).toBe("INVALID_SESSION");
   });
 
+  it("rejects guessable short session ids", async () => {
+    const response = await postChat(
+      chatRequest({ session_id: "demo", message: "hi" }),
+    );
+    expect(response.status).toBe(400);
+    expect(detailOf(await bodyOf(response)).error_code).toBe("INVALID_SESSION");
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
   it("does not persist an orphan user turn when the model fails", async () => {
     const sessionId = nextSession();
     const before = (await budgetSnapshot()).used;
@@ -350,17 +417,23 @@ describe("chat", () => {
 
   it("enforces the daily budget", async () => {
     const original = config.dailyRequestBudget;
-    config.dailyRequestBudget = 0;
+    const used = (await budgetSnapshot()).used;
+    config.dailyRequestBudget = used + 1;
+    mockGenerate.mockResolvedValue("ok");
 
     try {
-      const response = await postChat(
+      const first = await postChat(
         chatRequest({ session_id: nextSession(), message: "hi" }),
+      );
+      expect(first.status).toBe(200);
+
+      const response = await postChat(
+        chatRequest({ session_id: nextSession(), message: "hi again" }),
       );
       expect(response.status).toBe(429);
       expect(detailOf(await bodyOf(response)).error_code).toBe(
         "BUDGET_EXHAUSTED",
       );
-      expect(mockGenerate).not.toHaveBeenCalled();
     } finally {
       config.dailyRequestBudget = original;
     }

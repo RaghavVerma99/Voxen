@@ -23,7 +23,7 @@ describe("conversation", () => {
 
     await addMessage(a, "user", "hello");
     await addMessage(b, "user", "bye");
-    reset(a);
+    await reset(a);
 
     expect(await getHistory(a)).toEqual([]);
     expect((await getHistory(b)).map((message) => message.content)).toEqual(["bye"]);
@@ -69,8 +69,12 @@ describe("conversation", () => {
 
 describe("session ids", () => {
   it("accepts url-safe ids and rejects malformed ones", () => {
-    expect(resolveSessionId("good-id_123")).toBe("good-id_123");
+    const valid = "good-id_123-abcdefghijkl";
+    expect(resolveSessionId(valid)).toBe(valid);
     expect(() => resolveSessionId("bad id!")).toThrow();
+    expect(() => resolveSessionId("short")).toThrowError(
+      expect.objectContaining({ code: "INVALID_SESSION" }),
+    );
     expect(() => requireSessionId(undefined)).toThrow();
   });
 

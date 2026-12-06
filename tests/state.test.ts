@@ -55,6 +55,11 @@ function contract(name: string, make: () => StateBackend): void {
       ).toBe("hello");
     });
 
+    it("reports healthy for the memory backend", async () => {
+      const backend = make();
+      await expect(backend.health()).resolves.toBeUndefined();
+    });
+
     it("round-trips account and usage records", async () => {
       const backend = make();
       await backend.write((document) => {
