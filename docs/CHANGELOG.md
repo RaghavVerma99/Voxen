@@ -1,33 +1,44 @@
-# Documentation changelog
+# Docs / Delivery Changelog
 
-Dated record of audits, plans, and material doc revisions. This is separate
-from `package.json` versioning.
+Dated record of notable documentation and implementation milestones.  
+(Separate from `package.json` versioning.)
 
-## 2026-12-05
+## 2026-12-06 — Deployable MVP
 
-- Added [project audit](./audits/2026-12-05-project-audit.md) for commit
-  `ea8712f` (v1.1.0): static review of security, correctness, scale, testing,
-  and operations. Records that automated checks could not be executed because
-  dependency installation timed out.
-- Added [next plan / roadmap](./roadmap.md): Phase 0 hardening through Phase 4
-  monetization, with acceptance criteria, release mapping, KPIs, and risks.
-- Added [docs index](./README.md).
-- Linked the new audit and roadmap from the root `README.md` roadmap section.
+**Focus:** make the receptionist vertical deployable and operable.
 
-## 2026-12-06 (deployable MVP)
+- **Session safety:** guarded `POST /api/session`; UI bootstraps server-minted session IDs.
+- **Appointments:** session-scoped `GET/POST /api/appointments` for list/cancel/reschedule.
+- **Operations:** admin operations API/UI (readiness, recent appointments, handoffs).
+- **UI:** appointment details (service/contact/notes) + cancel/reschedule controls.
+- **CI:** lint + Docker build smoke.
+- **Docs:** deploy runbook, refreshed README/docs index/roadmap.
 
-- Guarded `POST /api/session` behind access/rate-limit checks and added route coverage.
-- Added session-scoped `GET/POST /api/appointments` for operator-safe cancel/reschedule actions.
-- Added admin operations API/UI for readiness, recent appointments, and handoff visibility.
-- Updated the voice UI to mint server sessions and expose appointment details with cancel/reschedule controls.
-- Added CI lint and Docker build smoke checks.
-- Documented deploy/runbook steps and clarified shared-state vs legacy workflow import config.
+## 2026-12-05 — Audit & roadmap
 
-## 2026-12-05 (implementation)
+- Added [project audit](./audits/2026-12-05-project-audit.md) (static review of commit `ea8712f`, v1.1.0).
+- Added [roadmap](./roadmap.md) with phased priorities, acceptance criteria, KPIs, and risks.
+- Added [docs index](./README.md) and linked docs from root README.
 
-Implemented P0–P3 hardening from the audit/roadmap:
+## 2026-12-05 — P0–P3 hardening implementation
 
-- **P0 tenancy/correctness:** minimum session-id entropy enforced (`MIN_SESSION_ID_LENGTH`, default 22); `/api/reset` awaited; appointment cancellation scoped to the owning session in the tool path; confirmation codes raised to 12-hex with uniqueness/ambiguity checks; telemetry writes made best-effort (`.catch` logging, no unhandled rejections); streaming turn failure releases queued TTS gate so pending audio work cannot leak.
-- **P1/P2 reliability & operations:** state backends expose `health()` and distributed `withLock()`; `/api/ready` fails closed on invalid numeric config and unhealthy state backend; file state backend moved to async fs/promises (no event-loop-blocking waits/IO); Docker image creates `/data`; config validation added (`configErrors()`/guard/ready); global session/workflow counts restricted to admin detail responses.
-- **P2/P3 product/security:** realtime tool execution requires a session-scoped realtime tool token minted by `/api/realtime/token`; eval dataset contract fixed (`confirm_appointment`) with a dataset-contract test; billing report aggregates by UTC month and applies monthly base once per period.
-- **Tooling:** added `oxlint` (`npm run lint`); tests updated/added (211 passing, 2 skipped).
+**P0 correctness/tenancy**
+- Enforced minimum session-id entropy (`MIN_SESSION_ID_LENGTH`, default 22).
+- Awaited `/api/reset`; scoped cancellation to owning session.
+- Stronger unique confirmation codes with ambiguity checks.
+- Telemetry writes made best-effort (logged rejections).
+- Streaming failure path releases queued TTS gate.
+
+**P1/P2 reliability/ops**
+- State backends expose `health()` / `withLock()`; readiness fails closed on invalid config/unhealthy state.
+- Async file state backend; Docker `/data` path hardened.
+- Config validation surfaced in guard/readiness.
+- Admin-only global stats in detail responses.
+
+**P2/P3 product/security**
+- Realtime tool execution bound to session-scoped tool token.
+- Eval dataset contract fixed (`confirm_appointment`) + dataset-contract test.
+- Billing aggregated by UTC month (base once per period).
+
+**Tooling**
+- Added `oxlint` (`npm run lint`); tests updated/added.
