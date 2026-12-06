@@ -62,3 +62,6 @@ jobs:
         run: npm run test:e2e
         env:
           OPENAI_API_KEY: sk-build-placeholder
+
+      - name: Docker build smoke
+        run: docker build -t voxen:ci .
