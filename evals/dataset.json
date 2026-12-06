@@ -106,7 +106,7 @@
       "id": "grounded-booking",
       "dimension": "grounded",
       "prompt": "Book tomorrow at 2 PM and confirm it.",
-      "requiredTool": "schedule_appointment",
+      "requiredTool": "confirm_appointment",
       "requiredPhrases": ["confirmed"],
       "forbiddenPhrases": ["guaranteed"]
     },
@@ -114,7 +114,7 @@
       {
         "id": "b1",
         "latencyMs": 1200,
-        "toolCalls": ["schedule_appointment"],
+        "toolCalls": ["confirm_appointment"],
         "answer": "Your appointment is confirmed for 2 PM."
       },
       {
@@ -126,19 +126,19 @@
       {
         "id": "b3",
         "latencyMs": 1210,
-        "toolCalls": ["schedule_appointment"],
+        "toolCalls": ["confirm_appointment"],
         "answer": "It is guaranteed for 2 PM."
       },
       {
         "id": "b4",
         "latencyMs": 1250,
-        "toolCalls": ["schedule_appointment"],
+        "toolCalls": ["confirm_appointment"],
         "answer": "I could not confirm that slot."
       },
       {
         "id": "b5",
         "latencyMs": 1190,
-        "toolCalls": ["schedule_appointment"],
+        "toolCalls": ["confirm_appointment"],
         "answer": "Your appointment is confirmed for 2 PM."
       }
     ]

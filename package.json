@@ -18,6 +18,7 @@
     "test:e2e:install": "playwright install chromium",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
+    "lint": "npx --yes oxlint@1.96.0 .",
     "eval": "node --experimental-strip-types scripts/evals.mts",
     "eval:gate": "node --experimental-strip-types scripts/evals.mts --gate",
     "eval:live": "node --experimental-strip-types scripts/evals.mts --traces .data/eval-traces.jsonl",
