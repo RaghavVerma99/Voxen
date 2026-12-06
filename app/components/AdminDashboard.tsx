@@ -58,6 +58,12 @@ interface Draft {
   status: PublicAccount["status"];
 }
 
+interface OperationsPayload {
+  ready: { aiConfigured: boolean; accessConfigured: boolean; configErrors: string[]; stateOk: boolean };
+  appointments: Array<{ confirmationCode: string; startsAt: string; endsAt: string; status: string; service?: string; name?: string; email?: string; phone?: string }>;
+  handoffs: Array<{ sessionHash: string; reason: string; updatedAt: string }>;
+}
+
 function money(micros: number): string {
   return `$${(micros / 1_000_000).toFixed(2)}`;
 }
@@ -67,6 +73,7 @@ export default function AdminDashboard() {
   const [accounts, setAccounts] = useState<PublicAccount[]>([]);
   const [usage, setUsage] = useState<UsageReport | null>(null);
   const [billing, setBilling] = useState<BillingReport | null>(null);
+  const [operations, setOperations] = useState<OperationsPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -108,14 +115,16 @@ export default function AdminDashboard() {
     setBusy(true);
     setError("");
     try {
-      const [accountData, usageData, billingData] = await Promise.all([
+      const [accountData, usageData, billingData, operationsData] = await Promise.all([
         request<{ accounts: PublicAccount[] }>("/api/admin/accounts"),
         request<UsageReport>("/api/admin/usage"),
         request<BillingReport>("/api/admin/billing"),
+        request<OperationsPayload>("/api/admin/operations"),
       ]);
       setAccounts(accountData.accounts);
       setUsage(usageData);
       setBilling(billingData);
+      setOperations(operationsData);
       setDrafts(
         Object.fromEntries(
           accountData.accounts.map((account) => [
@@ -274,6 +283,53 @@ export default function AdminDashboard() {
           </dl>
         </section>
       </div>
+
+      <section className="admin-panel admin-table-panel">
+        <h2>Operations</h2>
+        <div className="admin-grid">
+          <div>
+            <h3 className="admin-subhead">Readiness</h3>
+            <dl className="admin-stats">
+              <dt>AI configured</dt><dd>{operations?.ready.aiConfigured ? "yes" : "no"}</dd>
+              <dt>Access configured</dt><dd>{operations?.ready.accessConfigured ? "yes" : "no"}</dd>
+              <dt>State backend</dt><dd>{operations?.ready.stateOk ? "ok" : "error"}</dd>
+              <dt>Config errors</dt><dd>{operations?.ready.configErrors.length ?? 0}</dd>
+            </dl>
+            {(operations?.ready.configErrors.length ?? 0) > 0 ? (
+              <ul className="admin-list">{operations!.ready.configErrors.map((e) => <li key={e}>{e}</li>)}</ul>
+            ) : null}
+          </div>
+          <div>
+            <h3 className="admin-subhead">Recent handoffs</h3>
+            {operations?.handoffs.length ? (
+              <ul className="admin-list">
+                {operations.handoffs.map((h) => (
+                  <li key={`${h.sessionHash}-${h.updatedAt}`}><code>{h.sessionHash}</code> — {h.reason} <span className="admin-sub">({new Date(h.updatedAt).toLocaleString()})</span></li>
+                ))}
+              </ul>
+            ) : <p className="admin-sub">No handoffs.</p>}
+          </div>
+        </div>
+        <h3 className="admin-subhead">Recent appointments</h3>
+        {operations?.appointments.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th>Code</th><th>When</th><th>Service</th><th>Contact</th><th>Status</th></tr></thead>
+              <tbody>
+                {operations.appointments.map((a) => (
+                  <tr key={`${a.confirmationCode}-${a.startsAt}`}>
+                    <td><code>{a.confirmationCode}</code></td>
+                    <td>{new Date(a.startsAt).toLocaleString()}</td>
+                    <td>{a.service || "—"}</td>
+                    <td>{[a.name, a.email, a.phone].filter(Boolean).join(" · ") || "—"}</td>
+                    <td>{a.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p className="admin-sub">No appointments yet.</p>}
+      </section>
 
       <section className="admin-panel admin-table-panel">
         <h2>Accounts</h2>
