@@ -12,15 +12,18 @@ import {
   getShare,
   getWorkflow,
   listAppointments,
+  rescheduleAppointment,
   revokeShare,
   updateWorkflow,
   workflowStats,
 } from "@/lib/workflow-store";
+import { createMemoryStateBackend, stateBackend, useStateBackendForTests } from "@/lib/state";
 
 let directory = "";
 let counter = 0;
 
 beforeEach(async () => {
+  useStateBackendForTests(createMemoryStateBackend());
   directory = await mkdtemp(join(tmpdir(), "voxen-workflow-"));
   config.workflowStorePath = join(directory, "workflow.json");
   config.appointmentMinutes = 30;
@@ -36,7 +39,7 @@ afterAll(async () => {
 });
 
 function session(): string {
-  return `workflow-session-${counter}`;
+  return `workflow-session-${counter}-00000000`;
 }
 
 describe("persisted appointment store", () => {
@@ -60,7 +63,7 @@ describe("persisted appointment store", () => {
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     expect(first.appointment.endsAt).toBe("2027-01-12T14:30:00.000Z");
-    expect(first.appointment.confirmationCode).toMatch(/^VXN-[A-F0-9]{6}$/);
+    expect(first.appointment.confirmationCode).toMatch(/^VXN-[A-F0-9]{12}$/);
     expect((await getWorkflow(id))?.stage).toBe("confirmed");
 
     const duplicate = await bookAppointment({ sessionId: session(), startsAt });
@@ -88,7 +91,7 @@ describe("persisted appointment store", () => {
     expect(await listAppointments()).toHaveLength(1);
   });
 
-  it("fails closed when the store is corrupt", async () => {
+  it("fails closed when a legacy store import is corrupt", async () => {
     await writeFile(config.workflowStorePath, "{not json", "utf8");
     await expect(getWorkflow(session())).rejects.toBeInstanceOf(AppError);
   });
@@ -123,14 +126,33 @@ describe("persisted appointment store", () => {
       ),
     ).toBe(true);
 
-    const { readFile } = await import("node:fs/promises");
-    const persisted = JSON.parse(await readFile(config.workflowStorePath, "utf8")) as {
-      appointments: Array<Record<string, unknown>>;
-    };
-    expect(persisted.appointments[0]).toMatchObject({
+    const appointments = await stateBackend().read((document) => document.appointments);
+    expect(appointments[0]).toMatchObject({
       cancelledBy: "realtime",
       cancelledAt: expect.any(String),
     });
+  });
+
+  it("reschedules an appointment for the owning session", async () => {
+    const id = session();
+    const booked = await bookAppointment({
+      sessionId: id,
+      startsAt: "2027-01-16T10:00:00.000Z",
+      email: "user@example.com",
+      service: "consultation",
+    });
+    if (!booked.ok) throw new Error("expected booking");
+    const moved = await rescheduleAppointment({
+      sessionId: id,
+      confirmationCode: booked.appointment.confirmationCode,
+      startsAt: "2027-01-16T11:00:00.000Z",
+    });
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    expect(moved.appointment.startsAt).toBe("2027-01-16T11:00:00.000Z");
+    const appointments = await listAppointments(id);
+    expect(appointments).toHaveLength(1);
+    expect(appointments[0].startsAt).toBe("2027-01-16T11:00:00.000Z");
   });
 
   it("expires and revokes share links", async () => {

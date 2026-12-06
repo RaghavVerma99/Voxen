@@ -5,7 +5,11 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { config } from "@/lib/config";
 import { activeToolSchemas, runTool } from "@/lib/tools";
-import { getWorkflow, listAppointments } from "@/lib/workflow-store";
+import {
+  bookAppointment,
+  getWorkflow,
+  listAppointments,
+} from "@/lib/workflow-store";
 
 let directory = "";
 let counter = 0;
@@ -41,7 +45,8 @@ afterAll(async () => {
 });
 
 function session(): string {
-  return `tools-session-${counter}`;
+  counter += 1;
+  return `tools-session-${counter}-00000000`;
 }
 
 describe("workflow tools", () => {
@@ -58,6 +63,8 @@ describe("workflow tools", () => {
       "prepare_appointment",
       "confirm_appointment",
       "cancel_appointment",
+      "reschedule_appointment",
+      "list_my_appointments",
       "handoff_to_human",
     ]);
 
@@ -225,7 +232,11 @@ describe("workflow tools", () => {
 
     expect(
       parse(
-        await runTool("cancel_appointment", JSON.stringify({ confirmation_code: code })),
+        await runTool(
+          "cancel_appointment",
+          JSON.stringify({ confirmation_code: code }),
+          { sessionId: id },
+        ),
       ),
     ).toEqual({ ok: true });
 
@@ -242,4 +253,55 @@ describe("workflow tools", () => {
       handoffReason: "billing question",
     });
   });
+
+  it("does not cancel another session's appointment", async () => {
+    const owner = session();
+    const attacker = session();
+    const startsAt = `${nextWeekday()}T13:00:00.000Z`;
+    const prepared = parse(
+      await runTool(
+        "prepare_appointment",
+        JSON.stringify({ starts_at: startsAt, email: "owner@example.com" }),
+        { sessionId: owner },
+      ),
+    );
+    const confirmed = parse(
+      await runTool(
+        "confirm_appointment",
+        JSON.stringify({
+          confirm: true,
+          confirmation_token: prepared.confirmation_token,
+        }),
+        { sessionId: owner },
+      ),
+    );
+
+    const attempt = parse(
+      await runTool(
+        "cancel_appointment",
+        JSON.stringify({ confirmation_code: confirmed.confirmation_code }),
+        { sessionId: attacker },
+      ),
+    );
+    expect(attempt).toMatchObject({ ok: false });
+    expect(await listAppointments(owner)).toHaveLength(1);
+  });
+
+  it("assigns a unique high-entropy confirmation code to each booking", async () => {
+    const codes = new Set<string>();
+    for (let index = 0; index < 25; index += 1) {
+      const booked = await bookAppointment({
+        sessionId: session(),
+        startsAt: `2027-02-${String((index % 20) + 1).padStart(2, "0")}T${String(
+          9 + Math.floor(index / 20),
+        ).padStart(2, "0")}:${String((index % 4) * 15).padStart(2, "0")}:00.000Z`,
+      });
+      if (!booked.ok) throw new Error("expected booking to succeed");
+      expect(booked.appointment.confirmationCode).toMatch(/^VXN-[A-F0-9]{12}$/);
+      codes.add(booked.appointment.confirmationCode);
+    }
+    expect(codes.size).toBe(25);
+  });
+
+
 });

@@ -35,7 +35,7 @@ afterAll(async () => {
 });
 
 function session(): string {
-  return `workflow-route-${counter}`;
+  return `workflow-route-${counter}-00000000`;
 }
 
 describe("workflow routes", () => {
@@ -122,7 +122,9 @@ describe("workflow routes", () => {
       transcript: "Transcript",
     });
 
-    const wrongOwner = await postRevoke(revokeRequest("other-session", share.token));
+    const wrongOwner = await postRevoke(
+      revokeRequest("workflow-route-9999999999-00000000", share.token),
+    );
     expect(await bodyOf(wrongOwner)).toEqual({ revoked: false });
 
     const revoked = await postRevoke(revokeRequest(id, share.token));
