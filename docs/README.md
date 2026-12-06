@@ -1,24 +1,37 @@
-# Voxen documentation
+# Voxen Docs
 
-This directory holds planning and review material that is not part of the
-runtime app.
+> Planning, operations, and review notes for the Voxen voice receptionist MVP.
 
-## Current documents
+## Quick map
 
-- [Project audit — 2026-12-05](./audits/2026-12-05-project-audit.md) — static
-  security, correctness, scale, testing, and operations review of commit
-  `ea8712f` (v1.1.0).
-- [Next plan / roadmap](./roadmap.md) — prioritized workstreams, release
-  mapping, acceptance criteria, and KPIs derived from the audit.
-- [Deployable MVP runbook](./deploy.md) — production-shaped deploy, health checks, backup, and rollback notes.
-- [Docs changelog](./CHANGELOG.md) — dated record of documentation changes.
+| Document | What it's for | Read when |
+|---|---|---|
+| [Deploy runbook](./deploy.md) | Production-shaped deploy, health checks, backup, rollback | You are launching or operating the app |
+| [Roadmap](./roadmap.md) | Priorities, acceptance criteria, KPIs, MVP status | You are deciding what to build next |
+| [Project audit](./audits/2026-12-05-project-audit.md) | Security/correctness/scale findings and evidence | You need the "why" behind hardening work |
+| [Changelog](./CHANGELOG.md) | Dated doc + implementation notes | You want a quick history |
 
-## How to use these docs
+## Recommended reading paths
 
-1. Read the audit's **executive summary** and **P0** findings first.
-2. Use the roadmap's Phase 0 as the next sprint backlog.
-3. Update the docs changelog whenever a plan or audit is added or materially
-   revised.
+<details>
+<summary><strong>Operator / deployer</strong></summary>
 
-The README remains the source of truth for configuration, API contracts, and
-deployment. These docs describe what should change next and why.
+1. [Deploy runbook](./deploy.md) — configure, boot, verify.
+2. Root [README](../README.md) — full env/config reference.
+3. [Roadmap](./roadmap.md) — known next steps after MVP.
+
+</details>
+
+<details>
+<summary><strong>Contributor / maintainer</strong></summary>
+
+1. [Audit](./audits/2026-12-05-project-audit.md) — P0/P1 risks first.
+2. [Roadmap](./roadmap.md) — phased plan and acceptance criteria.
+3. [Changelog](./CHANGELOG.md) — what already landed.
+
+</details>
+
+## Source of truth
+
+- **Runtime behavior / API / config:** root [`README.md`](../README.md)
+- **Why / what next:** this `docs/` directory
