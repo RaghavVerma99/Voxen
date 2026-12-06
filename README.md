@@ -1,22 +1,63 @@
 # Voxen
 
-Voxen is a single deployable Next.js app for voice and text AI: streamed answers, spoken replies, web search, a narrow appointment workflow, persisted state, usage metering, and opt-in full-duplex Realtime.
+**Voice-first AI receptionist MVP** — streamed answers, spoken replies, appointment booking, admin operations, and production-shaped guardrails in one Next.js app.
 
-> **v1.1.0** — SSE is the production default. Realtime/WebRTC is flag-gated and off by default. Built with Node.js 22+, Next.js 16, React 19, and strict TypeScript.
+<p>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#api">API</a> ·
+  <a href="docs/deploy.md">Deploy runbook</a> ·
+  <a href="docs/roadmap.md">Roadmap</a> ·
+  <a href="docs/audits/2026-12-05-project-audit.md">Audit</a>
+</p>
 
-## Features
+> **Status:** deployable MVP for the receptionist/booking vertical. SSE is the default path; Realtime/WebRTC is opt-in. Built with Node.js 22+, Next.js 16, React 19, and strict TypeScript.
 
-- **SSE first:** typed or push-to-talk input, streamed text, sentence-by-sentence audio.
-- **Realtime optional:** full-duplex WebRTC with server VAD, barge-in, and guarded tools.
-- **Narrow workflow:** appointment scheduling with explicit confirmation, conflicts, cancellation, handoff, summaries, and revocable share links.
-- **Resilient narration:** Realtime narrator with legacy Speech failover; `/api/ready` reports the chain.
-- **Observable:** turn traces, stage percentiles, guarded metrics, and deterministic offline/live eval gates.
-- **Account-aware:** hashed API keys, per-plan quotas, Realtime metering, and admin usage/billing views.
-- **Fail-closed:** access gate, rate limits, daily budget, byte caps, session locks, nonce CSP, and hashed session ids.
+## What it does
+
+| Capability | Details |
+|---|---|
+| **Talk or type** | Push-to-talk or text input, streamed assistant text, sentence-by-sentence audio. |
+| **Book appointments** | Prepare → explicit confirm → cancel/reschedule, conflict checks, handoff, shareable summary. |
+| **Run safely** | Access gate, rate limits, daily budget, byte caps, session locks, nonce CSP, hashed session IDs. |
+| **Operate** | `/api/health`, `/api/ready`, Prometheus metrics, admin dashboard for accounts/billing/operations. |
+| **Realtime (optional)** | Full-duplex WebRTC with server VAD, barge-in, guarded tools, SSE fallback. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U[Browser UI] -->|text/voice| A[Next.js API]
+  A --> G[Guard + limits + access]
+  G --> S[STT / LLM / Tools]
+  S --> T[TTS chain]
+  S --> W[Workflow state]
+  W --> DB[(Redis / file state)]
+  T --> U
+  A --> M[Metrics / Ready / Admin]
+```
+
+<details>
+<summary><strong>SSE event order (default path)</strong></summary>
+
+```text
+input → guard → STT → streaming LLM + tools → sentence chunker → TTS chain → ordered audio
+                         └─ commit history → done → workflow state
+```
+
+SSE order: `session → transcript? → delta… → done → workflow? → audio…`.  
+Text commits before audio drains, so narration failure never loses the answer.
+
+</details>
+
+<details>
+<summary><strong>Realtime path (opt-in)</strong></summary>
+
+The browser requests a short-lived client secret from `/api/realtime/token`, connects to OpenAI over WebRTC, and executes advertised tools through `/api/realtime/tool`. Final turns are committed via `/api/realtime/turn`; usage is reported to `/api/realtime/usage`. Setup failures fall back to SSE. The OpenAI key stays server-side.
+
+</details>
 
 ## Quick start
-
-Install dependencies and create `.env.local`:
 
 ```bash
 npm ci
@@ -24,38 +65,26 @@ printf 'OPENAI_API_KEY=sk-your-key\n' > .env.local
 npm run dev
 ```
 
-PowerShell:
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 [IO.File]::WriteAllText('.env.local', 'OPENAI_API_KEY=sk-your-key')
 ```
 
-Open <http://localhost:3000>. Smoke test without a microphone:
+</details>
+
+Open <http://localhost:3000>, then smoke test:
 
 ```bash
 curl -s http://localhost:3000/api/health
 curl -s http://localhost:3000/api/ready
 curl -sN -X POST http://localhost:3000/api/chat/stream \
   -H 'Content-Type: application/json' \
-  -d '{"session_id":"demo-session","message":"Hi there!","speak":false}'
+  -d '{"session_id":"demo-session-0000000000","message":"Hi there!","speak":false}'
 ```
 
-Add `REALTIME_ENABLED=true`, restart, and select **Live voice** to try the optional transport.
-
-## Design
-
-### SSE cascade (default)
-
-```text
-input → guard → STT → streaming LLM + tools → sentence chunker → TTS chain → ordered audio
-                         └─ commit history → done → workflow state
-```
-
-SSE order: `session → transcript? → delta… → done → workflow? → audio…`. The `workflow` event is additive; text commits before audio drains, so narration failure never loses the answer. One turn runs per session at a time, with heartbeats and `TURN_TIMEOUT_MS`.
-
-### Realtime/WebRTC (opt-in)
-
-The browser requests a short-lived client secret from `/api/realtime/token`, connects directly to OpenAI, and executes advertised tools through `/api/realtime/tool`. Only the final turn is committed via `/api/realtime/turn`; final audio/token usage is reported to `/api/realtime/usage`. Setup failures fall back to SSE. The OpenAI key stays server-side, and the CSP allows Realtime origins only while the flag is on.
+> Tip: add `REALTIME_ENABLED=true`, restart, and select **Live voice** to try WebRTC.
 
 ## Configuration
 
