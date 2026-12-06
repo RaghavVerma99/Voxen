@@ -115,16 +115,16 @@ export default function AdminDashboard() {
     setBusy(true);
     setError("");
     try {
-      const [accountData, usageData, billingData, operationsData] = await Promise.all([
+      const [accountData, usageData, billingData, operationsResult] = await Promise.all([
         request<{ accounts: PublicAccount[] }>("/api/admin/accounts"),
         request<UsageReport>("/api/admin/usage"),
         request<BillingReport>("/api/admin/billing"),
-        request<OperationsPayload>("/api/admin/operations"),
+        request<OperationsPayload>("/api/admin/operations").catch(() => null),
       ]);
       setAccounts(accountData.accounts);
       setUsage(usageData);
       setBilling(billingData);
-      setOperations(operationsData);
+      setOperations(operationsResult);
       setDrafts(
         Object.fromEntries(
           accountData.accounts.map((account) => [

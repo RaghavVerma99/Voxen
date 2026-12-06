@@ -382,6 +382,13 @@ test("renders admin accounts, usage, and billing", async ({ page }) => {
       },
     }),
   );
+  await page.route("**/api/admin/operations", (route) =>
+    fulfillJson(route, {
+      ready: { aiConfigured: true, accessConfigured: true, configErrors: [], stateOk: true },
+      appointments: [],
+      handoffs: [],
+    }),
+  );
 
   await page.goto("/admin");
   await page.getByPlaceholder("x-admin-key").fill("test-admin-key");
