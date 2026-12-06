@@ -1,6 +1,20 @@
 import { performance } from "node:perf_hooks";
-import { redactSessionId } from "./logger";
+import { errorMessage, logWarning, redactSessionId } from "./logger";
 import { stateBackend } from "./state";
+
+/**
+ * Persists a best-effort metric without ever creating an unhandled rejection.
+ * Telemetry must not be able to crash a turn (or the process) when the shared
+ * state backend is briefly unavailable.
+ */
+function bestEffort(promise: Promise<unknown>, label: string): void {
+  void promise.catch((err) => {
+    logWarning("telemetry.write_failed", {
+      label,
+      message: errorMessage(err),
+    });
+  });
+}
 
 export const MILESTONES = [
   "transcript",
@@ -151,7 +165,7 @@ export function startTurnTrace(options: {
     const value = options.replay?.stagesMs?.[name];
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
       stagesMs[name] = round(value);
-      void recordTiming(`stage.${name}`, value);
+      bestEffort(recordTiming(`stage.${name}`, value), `stage.${name}`);
     }
   }
   const replayTotal = options.replay?.totalMs;
@@ -185,7 +199,7 @@ export function startTurnTrace(options: {
         ended = true;
         const duration = performance.now() - start;
         stagesMs[name] = round((stagesMs[name] ?? 0) + duration);
-        void recordTiming(`stage.${name}`, duration);
+        bestEffort(recordTiming(`stage.${name}`, duration), `stage.${name}`);
       };
     },
     finish(code) {
@@ -195,10 +209,16 @@ export function startTurnTrace(options: {
       finalTotal = replayedTotal ?? performance.now() - startedAt;
       // Telemetry persistence is best-effort; the trace snapshot is returned
       // synchronously so streaming code never blocks on the state backend.
-      void recordTiming("turn.total", finalTotal);
-      void incrementCounter(code ? `turn.error.${code}` : "turn.ok");
+      bestEffort(recordTiming("turn.total", finalTotal), "turn.total");
+      bestEffort(
+        incrementCounter(code ? `turn.error.${code}` : "turn.ok"),
+        "turn.status",
+      );
       if (options.transport) {
-        void incrementCounter(`turn.transport.${options.transport}`);
+        bestEffort(
+          incrementCounter(`turn.transport.${options.transport}`),
+          "turn.transport",
+        );
       }
       return this.snapshot();
     },
