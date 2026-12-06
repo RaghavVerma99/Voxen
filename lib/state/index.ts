@@ -13,12 +13,15 @@ export type {
   StateDocument,
   StateSection,
   StoredAccount,
+  StoredAppointment,
   StoredBudget,
   StoredMessage,
   StoredRateBucket,
   StoredRealtimeUsage,
   StoredSession,
+  StoredShare,
   StoredUsage,
+  StoredWorkflow,
 } from "./contract";
 export { createFileStateBackend } from "./file";
 export { createMemoryStateBackend } from "./memory";
