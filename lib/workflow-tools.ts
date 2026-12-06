@@ -6,6 +6,7 @@ import {
   confirmReservation,
   listAppointments,
   prepareConfirmation,
+  rescheduleAppointment,
   updateWorkflow,
   type WorkflowSource,
 } from "./workflow-store";
@@ -15,6 +16,8 @@ export const WORKFLOW_TOOL_NAMES = new Set([
   "prepare_appointment",
   "confirm_appointment",
   "cancel_appointment",
+  "reschedule_appointment",
+  "list_my_appointments",
   "handoff_to_human",
 ]);
 
@@ -55,6 +58,9 @@ export const WORKFLOW_TOOL_SCHEMAS: ToolSchema[] = [
             description: "Contact email for the appointment.",
           },
           name: { type: "string", description: "Optional caller name." },
+          phone: { type: "string", description: "Optional phone number." },
+          service: { type: "string", description: "Service requested (e.g. consultation, haircut, demo)." },
+          notes: { type: "string", description: "Optional notes for the business." },
         },
         required: ["starts_at", "email"],
         additionalProperties: false,
@@ -97,6 +103,31 @@ export const WORKFLOW_TOOL_SCHEMAS: ToolSchema[] = [
         required: ["confirmation_code"],
         additionalProperties: false,
       },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reschedule_appointment",
+      description:
+        "Reschedule an existing confirmed appointment for this session using its confirmation code and a new ISO start time.",
+      parameters: {
+        type: "object",
+        properties: {
+          confirmation_code: { type: "string" },
+          starts_at: { type: "string", description: "New ISO 8601 start time." },
+        },
+        required: ["confirmation_code", "starts_at"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_my_appointments",
+      description: "List confirmed appointments for the current session.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
     },
   },
   {
@@ -201,6 +232,9 @@ export async function prepareAppointment(
   const startsAt = stringArg(args, "starts_at");
   const email = stringArg(args, "email");
   const name = stringArg(args, "name");
+  const phone = stringArg(args, "phone");
+  const service = stringArg(args, "service")?.toLowerCase();
+  const notes = stringArg(args, "notes");
 
   if (!startsAt || !validateStartsAt(startsAt)) {
     return failure("choose a future weekday slot between 09:00 and 17:00 UTC");
@@ -208,12 +242,18 @@ export async function prepareAppointment(
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return failure("a valid email is required");
   }
+  if (service && config.businessServices.length > 0 && !config.businessServices.includes(service.toLowerCase())) {
+    return failure(`service must be one of: ${config.businessServices.join(", ")}`);
+  }
 
   const prepared = await prepareConfirmation({
     sessionId,
     startsAt,
     email,
     ...(name ? { name } : {}),
+    ...(phone ? { phone } : {}),
+    ...(service ? { service } : {}),
+    ...(notes ? { notes } : {}),
   });
 
   return JSON.stringify({
@@ -255,17 +295,50 @@ export async function confirmAppointment(
     confirmation_code: result.appointment.confirmationCode,
     starts_at: result.appointment.startsAt,
     ends_at: result.appointment.endsAt,
+    ...(result.appointment.service ? { service: result.appointment.service } : {}),
+    ...(result.appointment.phone ? { phone: result.appointment.phone } : {}),
   });
 }
 
 export async function cancelFromTool(
+  sessionId: string | undefined,
   argumentsJson: string,
   source: WorkflowSource,
 ): Promise<string> {
+  if (!sessionId) return failure("session is required");
   const code = stringArg(argsOf(argumentsJson), "confirmation_code");
   if (!code) return failure("confirmation code is required");
-  const cancelled = await cancelAppointment(code, undefined, source);
+  const cancelled = await cancelAppointment(code, sessionId, source);
   return JSON.stringify({ ok: cancelled, ...(cancelled ? {} : { reason: "not found" }) });
+}
+
+export async function rescheduleFromTool(
+  sessionId: string | undefined,
+  argumentsJson: string,
+  source: WorkflowSource,
+): Promise<string> {
+  if (!sessionId) return failure("session is required");
+  const args = argsOf(argumentsJson);
+  const code = stringArg(args, "confirmation_code");
+  const startsAt = stringArg(args, "starts_at");
+  if (!code) return failure("confirmation code is required");
+  if (!startsAt || !validateStartsAt(startsAt)) {
+    return failure("choose a future weekday slot between 09:00 and 17:00 UTC");
+  }
+  const result = await rescheduleAppointment({ sessionId, confirmationCode: code, startsAt, source });
+  if (!result.ok) return failure(result.reason);
+  return JSON.stringify({
+    ok: true,
+    confirmation_code: result.appointment.confirmationCode,
+    starts_at: result.appointment.startsAt,
+    ends_at: result.appointment.endsAt,
+  });
+}
+
+export async function listMyAppointmentsFromTool(sessionId: string | undefined): Promise<string> {
+  if (!sessionId) return failure("session is required");
+  const appointments = await listAppointments(sessionId);
+  return JSON.stringify({ ok: true, appointments });
 }
 
 export async function requestHumanHandoff(
@@ -297,7 +370,11 @@ export async function runWorkflowTool(
     case "confirm_appointment":
       return confirmAppointment(sessionId, argumentsJson, source);
     case "cancel_appointment":
-      return cancelFromTool(argumentsJson, source);
+      return cancelFromTool(sessionId, argumentsJson, source);
+    case "reschedule_appointment":
+      return rescheduleFromTool(sessionId, argumentsJson, source);
+    case "list_my_appointments":
+      return listMyAppointmentsFromTool(sessionId);
     case "handoff_to_human":
       return requestHumanHandoff(sessionId, argumentsJson);
     default:
