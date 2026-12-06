@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
     const body = await readJson<ResetBody>(request, config.maxChatRequestBytes);
     const sessionId = requireSessionId(body?.session_id);
 
-    reset(sessionId);
+    await reset(sessionId);
     return jsonOk(
       { status: "ok", session_id: sessionId },
       requestId,
