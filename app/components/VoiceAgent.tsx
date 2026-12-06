@@ -34,7 +34,7 @@ interface HistoryPayload {
 
 interface WorkflowSnapshot {
   stage: string;
-  draft?: { startsAt?: string; email?: string; name?: string };
+  draft?: { startsAt?: string; email?: string; name?: string; phone?: string; service?: string; notes?: string };
   handoffReason?: string;
 }
 
@@ -43,6 +43,11 @@ interface AppointmentRecord {
   startsAt: string;
   endsAt: string;
   status: string;
+  email?: string;
+  name?: string;
+  phone?: string;
+  service?: string;
+  notes?: string;
 }
 
 interface WorkflowPayload {
@@ -78,7 +83,7 @@ const SUGGESTIONS = [
   "Compare Postgres and SQLite for a side project.",
 ];
 
-function randomId(): string {
+function randomUUIDFallback(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
@@ -90,13 +95,9 @@ function randomId(): string {
 }
 
 function createSessionId(): string {
-  const id = randomId();
+  const id = randomUUIDFallback();
   window.localStorage.setItem(SESSION_KEY, id);
   return id;
-}
-
-function getOrCreateSessionId(): string {
-  return window.localStorage.getItem(SESSION_KEY) || createSessionId();
 }
 
 function formatTime(seconds: number): string {
@@ -139,6 +140,9 @@ export default function VoiceAgent() {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [share, setShare] = useState<ShareState | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const [rescheduleCode, setRescheduleCode] = useState<string | null>(null);
+  const [rescheduleAt, setRescheduleAt] = useState("");
+  const [apptBusy, setApptBusy] = useState(false);
 
   const sessionRef = useRef("");
   const counterRef = useRef(0);
@@ -286,9 +290,53 @@ export default function VoiceAgent() {
   }, []);
 
   useEffect(() => {
-    sessionRef.current = getOrCreateSessionId();
-    setSessionId(sessionRef.current);
+    const existing = window.localStorage.getItem(SESSION_KEY);
+    if (existing) {
+      sessionRef.current = existing;
+      setSessionId(existing);
+      return;
+    }
+    const fallback = randomUUIDFallback();
+    sessionRef.current = fallback;
+    setSessionId(fallback);
   }, []);
+
+  useEffect(() => {
+    if (booting) return;
+    if (accessRequired && !accessCode) return;
+    if (window.localStorage.getItem(SESSION_KEY)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch("/api/session", {
+          method: "POST",
+          headers: authHeaders(),
+          cache: "no-store",
+        });
+        if (cancelled) return;
+        if (response.ok) {
+          const data = (await response.json()) as { session_id?: unknown };
+          if (typeof data.session_id === "string" && data.session_id) {
+            window.localStorage.setItem(SESSION_KEY, data.session_id);
+            sessionRef.current = data.session_id;
+            setSessionId(data.session_id);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to local fallback.
+      }
+      if (!cancelled && !window.localStorage.getItem(SESSION_KEY)) {
+        const fallback = randomUUIDFallback();
+        window.localStorage.setItem(SESSION_KEY, fallback);
+        sessionRef.current = fallback;
+        setSessionId(fallback);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessCode, accessRequired, authHeaders, booting]);
 
   useEffect(() => {
     let cancelled = false;
@@ -787,6 +835,50 @@ export default function VoiceAgent() {
     if (!recordingRef.current) setStatus("idle");
   }
 
+  async function cancelAppointmentAction(code: string) {
+    setApptBusy(true);
+    try {
+      const response = await fetch("/api/appointments", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ session_id: sessionRef.current, action: "cancel", confirmation_code: code }),
+      });
+      if (handleUnauthorized(response)) return;
+      const data = (await response.json()) as WorkflowPayload & { detail?: { message?: string } };
+      if (!response.ok) throw new Error(data?.detail?.message ?? "Could not cancel appointment.");
+      setAppointments(data.appointments ?? []);
+      addEntry("agent", `Appointment ${code} cancelled.`);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setApptBusy(false);
+    }
+  }
+
+  async function rescheduleAppointmentAction(code: string) {
+    if (!rescheduleAt) return;
+    setApptBusy(true);
+    try {
+      const startsAt = new Date(rescheduleAt).toISOString();
+      const response = await fetch("/api/appointments", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ session_id: sessionRef.current, action: "reschedule", confirmation_code: code, starts_at: startsAt }),
+      });
+      if (handleUnauthorized(response)) return;
+      const data = (await response.json()) as WorkflowPayload & { detail?: { message?: string } };
+      if (!response.ok) throw new Error(data?.detail?.message ?? "Could not reschedule appointment.");
+      setAppointments(data.appointments ?? []);
+      setRescheduleCode(null);
+      setRescheduleAt("");
+      addEntry("agent", `Appointment ${code} rescheduled.`);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setApptBusy(false);
+    }
+  }
+
   async function resetConversation() {
     const live = liveRef.current;
     liveRef.current = null;
@@ -804,6 +896,8 @@ export default function VoiceAgent() {
     setDraft("");
     setWorkflow(null);
     setAppointments([]);
+    setRescheduleCode(null);
+    setRescheduleAt("");
     setShare(null);
     setStatus("idle");
     setBusy(false);
@@ -1229,6 +1323,43 @@ export default function VoiceAgent() {
                     Revoke
                   </button>
                 </div>
+              </div>
+            ) : null}
+            {appointments.length > 0 ? (
+              <div className="appointments">
+                <div className="appointments-head">
+                  <strong>Appointments</strong>
+                  <span className="muted">{appointments.length}</span>
+                </div>
+                <ul className="appointment-list">
+                  {appointments.map((appt) => (
+                    <li key={appt.confirmationCode} className="appointment-item">
+                      <div className="appointment-main">
+                        <span className="appointment-code">{appt.confirmationCode}</span>
+                        <span className="appointment-time">{new Date(appt.startsAt).toLocaleString()}</span>
+                      </div>
+                      <div className="appointment-meta">
+                        {[appt.service, appt.name, appt.email, appt.phone].filter(Boolean).join(" · ") || "No contact details"}
+                      </div>
+                      {appt.notes ? <div className="appointment-meta">{appt.notes}</div> : null}
+                      <div className="appointment-actions">
+                        <button type="button" className="link-button" disabled={apptBusy} onClick={() => { setRescheduleCode(appt.confirmationCode); setRescheduleAt(appt.startsAt.slice(0, 16)); }}>Reschedule</button>
+                        <button type="button" className="link-button danger" disabled={apptBusy} onClick={() => void cancelAppointmentAction(appt.confirmationCode)}>Cancel</button>
+                      </div>
+                      {rescheduleCode === appt.confirmationCode ? (
+                        <div className="reschedule-row">
+                          <input
+                            type="datetime-local"
+                            aria-label={`New time for ${appt.confirmationCode}`}
+                            value={rescheduleAt}
+                            onChange={(e) => setRescheduleAt(e.target.value)}
+                          />
+                          <button type="button" className="btn" disabled={apptBusy || !rescheduleAt} onClick={() => void rescheduleAppointmentAction(appt.confirmationCode)}>Save</button>
+                        </div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
               </div>
             ) : null}
             <div className="workflow-actions">
