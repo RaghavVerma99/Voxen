@@ -9,7 +9,7 @@ services:
       NODE_ENV: production
       STATE_BACKEND: redis
       REDIS_URL: redis://redis:6379
-      WORKFLOW_STORE_PATH: /data/voxen-workflow.json
+      WORKFLOW_STORE_PATH: /data/voxen-workflow.json # legacy import only
     volumes:
       - voxen-data:/data
     depends_on:
