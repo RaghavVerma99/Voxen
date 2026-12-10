@@ -8,7 +8,9 @@
   <a href="#api">API</a> ·
   <a href="docs/deploy.md">Deploy runbook</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
-  <a href="docs/audits/2026-12-05-project-audit.md">Audit</a>
+  <a href="docs/audits/2026-12-05-project-audit.md">Audit</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 > **Status:** deployable MVP for the receptionist/booking vertical. SSE is the default path; Realtime/WebRTC is opt-in. Built with Node.js 22+, Next.js 16, React 19, and strict TypeScript.
