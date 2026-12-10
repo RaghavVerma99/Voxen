@@ -1,7 +1,14 @@
 import { createClient } from "redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createRedisStateBackend } from "@/lib/state";
+import { withSessionLock } from "@/lib/session-lock";
+import {
+  createRedisStateBackend,
+  resetStateBackend,
+  useStateBackendForTests,
+  type RedisStateBackend,
+} from "@/lib/state";
+import { bookAppointment, listAppointments } from "@/lib/workflow-store";
 
 /**
  * Opt-in smoke test against a real Redis server. Set REDIS_INTEGRATION=1 and
@@ -11,6 +18,7 @@ import { createRedisStateBackend } from "@/lib/state";
 const enabled = process.env.REDIS_INTEGRATION === "1";
 const url = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 const key = `voxen:test:${process.pid}`;
+const turnSession = "integration-replica-turn";
 
 describe.skipIf(!enabled)("Redis state integration", () => {
   let admin: ReturnType<typeof createClient>;
@@ -18,15 +26,31 @@ describe.skipIf(!enabled)("Redis state integration", () => {
   beforeAll(async () => {
     admin = createClient({ url });
     await admin.connect();
-    await admin.del([key, `${key}:lock`]);
+    await admin.del(ownedKeys());
   });
 
   afterAll(async () => {
+    resetStateBackend();
     if (admin?.isOpen) {
-      await admin.del([key, `${key}:lock`]);
+      await admin.del(ownedKeys());
       await admin.quit();
     }
   });
+
+  function ownedKeys(): string[] {
+    return [
+      key,
+      `${key}:lock`,
+      `${key}:lock:workflow`,
+      `${key}:lock:session:${turnSession}`,
+    ];
+  }
+
+  /** Swaps the process-wide backend the way two app instances would each hold one. */
+  async function runAs<T>(replica: RedisStateBackend, task: () => Promise<T>): Promise<T> {
+    useStateBackendForTests(replica);
+    return task();
+  }
 
   function backend() {
     return createRedisStateBackend({
