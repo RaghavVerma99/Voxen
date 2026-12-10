@@ -41,6 +41,9 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Coverage gate (lib/)
+        run: npm run test:coverage
+
       - name: Redis state integration
         run: npm run test:redis
         env:
