@@ -16,7 +16,7 @@ This plan converts the audit findings into sequenced work. Order: **risk reducti
 |---|---|---|
 | Phase 0 | Correctness & tenancy hardening | ✅ Core items implemented |
 | Phase 1 | State readiness & operator safety | ✅ Core items implemented |
-| Phase 2 | Distributed state / multi-instance correctness | 🟡 Partially implemented (shared state + locks; deeper scale work remains) |
+| Phase 2 | Distributed state / multi-instance correctness | ✅ Core items implemented (shared state + Redis locks + two-replica suite; Postgres deferred by ADR) |
 | Phase 3 | Identity, Realtime hardening, product depth | 🟡 Partially implemented (Realtime/tool scoping + receptionist depth) |
 | Phase 4 | Monetization & scale follow-through | ⏳ Not started |
 | MVP ops | Deployable receptionist MVP | ✅ Delivered (see [status](#deployable-mvp-status-2026-12-06)) |
@@ -96,9 +96,18 @@ the gate for any horizontal scaling.
 | 2.5 | Enforce booking uniqueness | P0-2 | S | Duplicate start time for the same resource rejected inside the transaction; covered by a concurrency test. |
 | 2.6 | Add the Postgres state backend (if the ADR selects it) | P1-1 | XL | Contract parity tests run against memory, file, and Postgres; migrations shipped; readiness checks it. |
 
+**Status (2026-12-10):** 2.1 accepted —
+[ADR 0001](./adr/0001-state-backend-per-key-redis-vs-postgres.md) retains the
+single Redis document with named locks and **defers Postgres (2.6)**. 2.2–2.5
+are implemented. The two-replica suite now runs in
+`tests/redis-integration.test.ts` via `npm run test:redis`: two instances on one
+Redis cannot double-book a slot or interleave a session's turns.
+
 **Exit criteria:** two application instances sharing one Redis (and, if chosen,
 one Postgres) pass a concurrency suite: no lost turns, no double bookings, no
-whole-document rewrite on the hot path.
+whole-document rewrite on the hot path. **Met for Redis** as of 2026-12-10;
+the whole-document rewrite is an accepted, documented trade-off in ADR 0001.
+Postgres is out of scope until that ADR is reopened.
 
 **Sequencing note:** 2.1 first; 2.2 and 2.3 are the core. 2.4 and 2.5 can land
 in parallel. 2.6 only if the ADR calls for Postgres.
