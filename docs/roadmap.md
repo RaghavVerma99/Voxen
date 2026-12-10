@@ -15,7 +15,7 @@ This plan converts the audit findings into sequenced work. Order: **risk reducti
 | Phase | Focus | Status |
 |---|---|---|
 | Phase 0 | Correctness & tenancy hardening | ✅ Core items implemented |
-| Phase 1 | State readiness & operator safety | ✅ Core items implemented |
+| Phase 1 | State readiness & operator safety | ✅ Implemented |
 | Phase 2 | Distributed state / multi-instance correctness | ✅ Core items implemented (shared state + Redis locks + two-replica suite; Postgres deferred by ADR) |
 | Phase 3 | Identity, Realtime hardening, product depth | 🟡 Partially implemented (Realtime/tool scoping + receptionist depth) |
 | Phase 4 | Monetization & scale follow-through | ⏳ Not started |
@@ -66,6 +66,10 @@ four are independent and can be parallelized across two contributors.
 
 **Goal:** make a misconfigured or degraded deployment fail visibly instead of
 silently serving broken traffic.
+
+**Status (2026-12-10):** 1.1–1.4 shipped earlier. 1.5 now enforced via
+`npm run test:coverage` (Vitest `v8` thresholds on `lib/`) in CI alongside
+`oxlint`. 1.6 added (`SECURITY.md`, `CONTRIBUTING.md`, linked from README).
 
 | # | Task | Findings | Size | Acceptance criteria |
 | --- | --- | --- | --- | --- |
