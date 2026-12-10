@@ -299,6 +299,7 @@ Open streams report `TURN_TIMEOUT` in an `error` event. Production 5xx messages 
 npm run check          # typecheck + 200 unit tests
 npm test               # Vitest, no network or API key
 npm run test:redis     # opt-in Redis integration smoke test
+npm run test:coverage  # unit tests + lib/ coverage thresholds
 npm run test:e2e       # Playwright browser E2E (8 scenarios)
 npm run test:e2e:install
 npm run audit          # production dependency audit
