@@ -84,6 +84,34 @@ describe.skipIf(!enabled)("Redis state integration", () => {
     }
   });
 
+  it("prevents two replicas from double-booking one slot", async () => {
+    const first = backend();
+    const second = backend();
+    const startsAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+
+    try {
+      await first.reset();
+      const results = await Promise.all([
+        runAs(first, () =>
+          bookAppointment({ sessionId: "replica-a", startsAt, source: "sse" }),
+        ),
+        runAs(second, () =>
+          bookAppointment({ sessionId: "replica-b", startsAt, source: "realtime" }),
+        ),
+      ]);
+
+      expect(results.filter((result) => result.ok)).toHaveLength(1);
+      expect(
+        results.filter((result) => !result.ok && result.reason === "slot_taken"),
+      ).toHaveLength(1);
+
+      const appointments = await runAs(first, () => listAppointments());
+      expect(appointments.filter((item) => item.startsAt === startsAt)).toHaveLength(1);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
+
   it("fails closed on an invalid document until an operator clears the key", async () => {
     const state = backend();
     try {
