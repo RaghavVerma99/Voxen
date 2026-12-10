@@ -112,6 +112,45 @@ describe.skipIf(!enabled)("Redis state integration", () => {
     }
   });
 
+  it("serializes turns for one session across two replicas", async () => {
+    const first = backend();
+    const second = backend();
+    const counter = "integration.turns";
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    async function turn(replica: RedisStateBackend): Promise<void> {
+      await runAs(replica, () =>
+        withSessionLock(turnSession, async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            const before = await replica.read(
+              (document) => document.counters[counter] ?? 0,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            await replica.write((document) => {
+              document.counters[counter] = before + 1;
+            });
+          } finally {
+            inFlight -= 1;
+          }
+        }),
+      );
+    }
+
+    try {
+      await first.reset();
+      await Promise.all([turn(first), turn(second)]);
+
+      expect(maxInFlight).toBe(1);
+      expect(await first.read((document) => document.counters[counter])).toBe(2);
+      expect(await admin.exists([`${key}:lock:session:${turnSession}`])).toBe(0);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
+
   it("fails closed on an invalid document until an operator clears the key", async () => {
     const state = backend();
     try {
