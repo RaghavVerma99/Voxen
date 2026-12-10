@@ -3,6 +3,15 @@
 Dated record of notable documentation and implementation milestones.  
 (Separate from `package.json` versioning.)
 
+## 2026-12-10 — Phase 2 closed; Phase 1 gates finished
+
+**Focus:** prove multi-instance correctness on Redis and close remaining operator/quality gates.
+
+- **ADR:** [0001 — State backend: per-key Redis vs. Postgres](./adr/0001-state-backend-per-key-redis-vs-postgres.md) accepted (keep single Redis document + named locks; defer Postgres/2.6).
+- **Concurrency suite:** `tests/redis-integration.test.ts` now proves two replicas on one Redis cannot double-book a slot or interleave a session's turns (`npm run test:redis`).
+- **Coverage gate:** Vitest `v8` coverage on `lib/` with enforced thresholds; `npm run test:coverage` added and wired into CI.
+- **Policy/docs:** added `SECURITY.md` and `CONTRIBUTING.md`; linked from README and docs index; roadmap status updated.
+
 ## 2026-12-06 — Deployable MVP
 
 **Focus:** make the receptionist vertical deployable and operable.
