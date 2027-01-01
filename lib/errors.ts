@@ -31,7 +31,10 @@ export type ErrorCode =
   | "REALTIME_FAILED"
   | "REALTIME_TOKEN_REQUIRED"
   | "REALTIME_TOKEN_INVALID"
-  | "TURN_TIMEOUT";
+  | "TURN_TIMEOUT"
+  | "PAYMENT_NOT_CONFIGURED"
+  | "PAYMENT_PROVIDER_ERROR"
+  | "PAYMENT_SIGNATURE_INVALID";
 
 export type ErrorHeaders = Record<string, string>;
 
