@@ -129,11 +129,11 @@ export function isPlanName(value: unknown): value is PlanName {
   return typeof value === "string" && value in PLANS;
 }
 
-export function utcDate(now = new Date()): string {
+function utcDate(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-export const BILLING_PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+const BILLING_PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /** Validates a UTC billing period string (YYYY-MM). */
 export function isBillingPeriod(value: unknown): value is string {

@@ -330,7 +330,3 @@ export async function requireAdmin(request: NextRequest): Promise<IdentityContex
   }
   return identity;
 }
-
-export function planLimits(plan: AccountPlan): (typeof PLANS)[AccountPlan] {
-  return PLANS[plan];
-}

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import { config } from "./config";
 import { errorMessage, logEvent, logWarning } from "./logger";
@@ -302,8 +302,4 @@ export async function evaluateAndDispatchAlerts(
     for (const alert of due) alertCooldowns.set(alert.code, now);
   }
   return { ...evaluation, dispatched: result.delivered };
-}
-
-export function newAlertId(): string {
-  return randomUUID();
 }

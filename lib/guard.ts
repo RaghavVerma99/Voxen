@@ -48,15 +48,6 @@ export function clientAddress(request: NextRequest): string {
   return "local";
 }
 
-/** Optional shared access code for private previews. No-op when unset. */
-export function requireAccess(request: NextRequest): void {
-  if (!config.accessCode) return;
-  const provided = request.headers.get("x-access-code") ?? "";
-  if (!safeEqual(provided, config.accessCode)) {
-    throw new AppError("ACCESS_DENIED", "Invalid or missing access code", 401);
-  }
-}
-
 export function rateLimitHeaders(
   result: RateLimitResult,
   retryAfter = false,
@@ -137,13 +128,16 @@ export async function guardRequest(
     );
   }
 
-  try {
-    requireAccess(request);
-  } catch (err) {
-    if (err instanceof AppError) {
-      throw new AppError(err.code, err.message, err.status, rateLimitHeaders(result));
+  if (config.accessCode) {
+    const provided = request.headers.get("x-access-code") ?? "";
+    if (!safeEqual(provided, config.accessCode)) {
+      throw new AppError(
+        "ACCESS_DENIED",
+        "Invalid or missing access code",
+        401,
+        rateLimitHeaders(result),
+      );
     }
-    throw err;
   }
 
   return guarded;

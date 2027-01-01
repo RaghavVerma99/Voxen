@@ -8,7 +8,7 @@ const decoder = new TextDecoder();
  * checked first so oversized uploads are rejected before they are buffered;
  * the streaming loop covers chunked requests that omit the header.
  */
-export async function readBodyWithLimit(
+async function readBodyWithLimit(
   request: NextRequest,
   maxBytes: number,
 ): Promise<Uint8Array<ArrayBuffer>> {

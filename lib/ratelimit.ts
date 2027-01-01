@@ -55,18 +55,6 @@ export async function consumeDailyBudget(): Promise<boolean> {
   });
 }
 
-/**
- * Returns one reserved request to the budget. Call this when a turn fails
- * before producing a useful result (for example, STT rejects the audio).
- */
-export async function refundDailyBudget(): Promise<boolean> {
-  return stateBackend().write((document) => {
-    if (document.budget.used <= 0) return false;
-    document.budget.used -= 1;
-    return true;
-  });
-}
-
 export async function budgetSnapshot(): Promise<{
   date: string;
   used: number;

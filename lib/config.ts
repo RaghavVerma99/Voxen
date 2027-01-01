@@ -271,7 +271,7 @@ export function ttsProviderChain(): TtsProvider[] {
 }
 
 /** True when the configured access code meets the minimum length. */
-export const isAccessGateConfigured = (): boolean =>
+const isAccessGateConfigured = (): boolean =>
   config.accessCode.length >= config.minAccessCodeLength;
 
 /**

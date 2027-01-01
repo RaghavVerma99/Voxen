@@ -180,7 +180,7 @@ function defaultDay(): string {
   return date.toISOString().slice(0, 10);
 }
 
-export async function findAppointmentSlots(dayInput?: string): Promise<string> {
+async function findAppointmentSlots(dayInput?: string): Promise<string> {
   const day = dayInput?.trim() || defaultDay();
   if (!validDay(day)) return failure("invalid day; use YYYY-MM-DD");
 
@@ -223,7 +223,7 @@ function validateStartsAt(startsAt: string): Date | null {
   return date;
 }
 
-export async function prepareAppointment(
+async function prepareAppointment(
   sessionId: string | undefined,
   argumentsJson: string,
 ): Promise<string> {
@@ -266,7 +266,7 @@ export async function prepareAppointment(
   });
 }
 
-export async function confirmAppointment(
+async function confirmAppointment(
   sessionId: string | undefined,
   argumentsJson: string,
   source: WorkflowSource,
@@ -300,7 +300,7 @@ export async function confirmAppointment(
   });
 }
 
-export async function cancelFromTool(
+async function cancelFromTool(
   sessionId: string | undefined,
   argumentsJson: string,
   source: WorkflowSource,
@@ -312,7 +312,7 @@ export async function cancelFromTool(
   return JSON.stringify({ ok: cancelled, ...(cancelled ? {} : { reason: "not found" }) });
 }
 
-export async function rescheduleFromTool(
+async function rescheduleFromTool(
   sessionId: string | undefined,
   argumentsJson: string,
   source: WorkflowSource,
@@ -335,13 +335,13 @@ export async function rescheduleFromTool(
   });
 }
 
-export async function listMyAppointmentsFromTool(sessionId: string | undefined): Promise<string> {
+async function listMyAppointmentsFromTool(sessionId: string | undefined): Promise<string> {
   if (!sessionId) return failure("session is required");
   const appointments = await listAppointments(sessionId);
   return JSON.stringify({ ok: true, appointments });
 }
 
-export async function requestHumanHandoff(
+async function requestHumanHandoff(
   sessionId: string | undefined,
   argumentsJson: string,
   source: WorkflowSource = "system",
@@ -384,7 +384,7 @@ export async function runWorkflowTool(
   }
 }
 
-export function workflowDisabledError(): AppError {
+function workflowDisabledError(): AppError {
   return new AppError(
     "CONFIG_ERROR",
     "The scheduling workflow is disabled.",

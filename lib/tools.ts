@@ -17,7 +17,7 @@ export interface ToolSchema {
 }
 
 /** Web search is always available; workflow tools are flag-gated. */
-export const TOOL_SCHEMAS: ToolSchema[] = [
+const TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: "function",
     function: {

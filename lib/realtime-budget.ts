@@ -255,22 +255,6 @@ export async function mintRealtimeToolToken(
   return token;
 }
 
-/**
- * True only for a session with a live reservation, the matching tool token,
- * and an unused budget. Callers must still enforce call_id idempotency.
- */
-export async function hasValidRealtimeToolToken(
-  sessionId: string,
-  token: string,
-): Promise<boolean> {
-  const record = await stateBackend().read(
-    (document) => document.realtime[sessionId] ?? null,
-  );
-  if (!record) return false;
-  const now = Date.now();
-  return hasActiveReservation(record, now) && tokenMatches(record, token, now);
-}
-
 export interface RealtimeToolAuthorization {
   /** Cached tool output when this call_id was already executed. */
   cached: string | null;

@@ -113,7 +113,7 @@ export function scoreAttempt(testCase: EvalCase, attempt: EvalAttempt): AttemptS
   return { id: attempt.id, passed: reasons.length === 0, reasons };
 }
 
-export function scoreCase(testCase: EvalCase, attempts: EvalAttempt[]): CaseScore {
+function scoreCase(testCase: EvalCase, attempts: EvalAttempt[]): CaseScore {
   const scores = attempts.map((attempt) => scoreAttempt(testCase, attempt));
   const passAt1 = mean(scores.map((score) => (score.passed ? 1 : 0)));
   const passAt5 = scores.slice(0, 5).some((score) => score.passed) ? 1 : 0;

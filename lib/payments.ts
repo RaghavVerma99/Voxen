@@ -50,10 +50,6 @@ function stripeConfigured(): boolean {
   );
 }
 
-export function isStripeConfigured(): boolean {
-  return stripeConfigured();
-}
-
 /**
  * Verifies a Stripe webhook signature header (`t=...,v1=...`) against the raw
  * request body, following Stripe's signed payload format `${timestamp}.${raw}`.
@@ -627,13 +623,4 @@ export function rateCard() {
     providerCosts: RATE_TABLE.providerCosts,
     retailPlans: RATE_TABLE.retailPlans,
   };
-}
-
-export function missingStripeConfig(): string[] {
-  const missing: string[] = [];
-  if (!config.stripeSecretKey) missing.push("STRIPE_SECRET_KEY");
-  if (!config.stripeWebhookSecret) missing.push("STRIPE_WEBHOOK_SECRET");
-  if (!config.stripePricePro) missing.push("STRIPE_PRICE_PRO");
-  if (!config.stripePriceEnterprise) missing.push("STRIPE_PRICE_ENTERPRISE");
-  return missing;
 }
