@@ -129,6 +129,22 @@ describe("admin and account routes", () => {
 
     const billingResponse = await getBilling(request("/api/admin/billing", { admin: true }));
     expect(billingResponse.status).toBe(200);
-    expect((await billingResponse.json()).totals.totalMicros).toBe(0);
+    const billingBody = await billingResponse.json();
+    expect(billingBody.totals.totalMicros).toBe(0);
+    expect(billingBody.period).toMatch(/^\d{4}-\d{2}$/);
+    expect(billingBody.rate.version).toBeTruthy();
+    expect(billingBody.reconciliation.period).toBe(billingBody.period);
+
+    const explicit = await getBilling(
+      request("/api/admin/billing?period=2027-01", { admin: true }),
+    );
+    expect(explicit.status).toBe(200);
+    expect(await explicit.json()).toMatchObject({ period: "2027-01" });
+
+    const invalid = await getBilling(
+      request("/api/admin/billing?period=2027-13", { admin: true }),
+    );
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).detail.error_code).toBe("INVALID_BODY");
   });
 });

@@ -2,9 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   billingReport,
+  billingPeriodFor,
   consumeRequestBudget,
+  isBillingPeriod,
   PLANS,
   quotaSnapshot,
+  RATE_ROUNDING_POLICY,
+  RATE_TABLE,
+  RATE_VERSION,
   recordRealtimeMetering,
   releaseRequestBudget,
   usageSnapshot,
@@ -159,5 +164,98 @@ describe("per-account quotas and metering", () => {
     expect(line.totalMicros).toBe(
       PLANS.pro.monthlyBaseMicros + 2 * PLANS.pro.requestMicros,
     );
+    expect(line.rateVersion).toBe(RATE_VERSION);
+  });
+
+  it("rejects malformed billing periods and isolates rows by UTC month", async () => {
+    expect(isBillingPeriod("2027-01")).toBe(true);
+    expect(isBillingPeriod("2027-13")).toBe(false);
+    expect(isBillingPeriod("2027-00")).toBe(false);
+    expect(isBillingPeriod("2027-1")).toBe(false);
+    expect(billingPeriodFor(new Date("2027-03-31T23:59:59.000Z"))).toBe("2027-03");
+    await expect(billingReport("2027-13")).rejects.toMatchObject({
+      code: "INVALID_BODY",
+      status: 400,
+    });
+
+    const { account } = await createAccount({ name: "Period User", plan: "pro" });
+    await stateBackend().write((document) => {
+      document.usage[`${account.id}:2027-01-15`] = {
+        accountId: account.id,
+        date: "2027-01-15",
+        requests: 1,
+        audioSeconds: 1,
+        outputTokens: 10,
+        costMicros: 0,
+        updatedAt: "2027-01-15T12:00:00.000Z",
+      };
+      document.usage[`${account.id}:2027-02-01`] = {
+        accountId: account.id,
+        date: "2027-02-01",
+        requests: 9,
+        audioSeconds: 90,
+        outputTokens: 900,
+        costMicros: 0,
+        updatedAt: "2027-02-01T12:00:00.000Z",
+      };
+    });
+
+    const january = (await billingReport("2027-01")).find(
+      (line) => line.accountId === account.id,
+    );
+    const february = (await billingReport("2027-02")).find(
+      (line) => line.accountId === account.id,
+    );
+    expect(january).toMatchObject({
+      period: "2027-01",
+      requests: 1,
+      audioSeconds: 1,
+      outputTokens: 10,
+      baseMicros: PLANS.pro.monthlyBaseMicros,
+    });
+    expect(february).toMatchObject({
+      period: "2027-02",
+      requests: 9,
+      audioSeconds: 90,
+      outputTokens: 900,
+      baseMicros: PLANS.pro.monthlyBaseMicros,
+    });
+  });
+
+  it("rounds the combined realtime usage component once per invoice line", async () => {
+    const { account } = await createAccount({ name: "Round User", plan: "pro" });
+    // Fractional units that would round differently if rounded per row.
+    await stateBackend().write((document) => {
+      document.usage[`${account.id}:2027-01-01`] = {
+        accountId: account.id,
+        date: "2027-01-01",
+        requests: 0,
+        audioSeconds: 0.001,
+        outputTokens: 0.001,
+        costMicros: 0,
+        updatedAt: "2027-01-01T00:00:00.000Z",
+      };
+      document.usage[`${account.id}:2027-01-02`] = {
+        accountId: account.id,
+        date: "2027-01-02",
+        requests: 0,
+        audioSeconds: 0.001,
+        outputTokens: 0.001,
+        costMicros: 0,
+        updatedAt: "2027-01-02T00:00:00.000Z",
+      };
+    });
+    const line = (await billingReport("2027-01")).find(
+      (item) => item.accountId === account.id,
+    )!;
+    const combined = Math.round(
+      0.002 * PLANS.pro.audioSecondMicros +
+        0.002 * PLANS.pro.outputTokenMicros,
+    );
+    expect(line.usageMicros).toBe(combined);
+    expect(line.audioSeconds).toBeCloseTo(0.002);
+    expect(RATE_TABLE.version).toBe(RATE_VERSION);
+    expect(RATE_ROUNDING_POLICY).toContain("once per invoice line");
+    expect(RATE_TABLE.sources.every((source) => source.url.startsWith("https://"))).toBe(true);
   });
 });
