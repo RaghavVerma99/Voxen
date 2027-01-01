@@ -7,7 +7,7 @@ import {
 } from "node:crypto";
 import type { NextRequest } from "next/server";
 
-import { isPlanName, PLANS } from "./billing";
+import { isPlanName } from "./billing";
 import {
   config,
   isAdminKeyMisconfigured,

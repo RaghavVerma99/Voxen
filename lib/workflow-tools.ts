@@ -1,5 +1,4 @@
 import { config } from "./config";
-import { AppError } from "./errors";
 import type { ToolSchema } from "./tools";
 import {
   cancelAppointment,
@@ -382,12 +381,4 @@ export async function runWorkflowTool(
     default:
       return null;
   }
-}
-
-function workflowDisabledError(): AppError {
-  return new AppError(
-    "CONFIG_ERROR",
-    "The scheduling workflow is disabled.",
-    503,
-  );
 }
