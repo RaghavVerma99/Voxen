@@ -5,7 +5,14 @@ import { resolve } from "node:path";
 import { config } from "./config";
 import { AppError } from "./errors";
 import { errorMessage, logWarning } from "./logger";
-import { stateBackend, type StateDocument, type StoredAppointment, type StoredShare, type StoredWorkflow } from "./state";
+import {
+  stateBackend,
+  type StateDocument,
+  type StoredAppointment,
+  type StoredHandoff,
+  type StoredShare,
+  type StoredWorkflow,
+} from "./state";
 
 export type WorkflowStage =
   | "idle"
@@ -45,6 +52,9 @@ export interface Appointment {
   cancelledBy?: WorkflowSource;
   reminderAt?: string;
   reminderSentAt?: string;
+  reminderClaimedUntil?: string;
+  reminderAttempts?: number;
+  reminderLastError?: string;
 }
 
 export interface WorkflowState {
@@ -67,6 +77,25 @@ export interface SharedTranscript {
   createdAt: string;
   expiresAt: string;
   revokedAt?: string;
+}
+
+export interface HandoffRecord {
+  id: string;
+  sessionHash: string;
+  reason: string;
+  source: WorkflowSource;
+  status: "open" | "resolved";
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+
+export interface ReminderSummary {
+  due: number;
+  upcoming: number;
+  sent: number;
+  failed: number;
+  claimed: number;
 }
 
 type PersistedState = {
@@ -210,6 +239,60 @@ export async function getWorkflow(
   );
 }
 
+function ensureOpenHandoff(
+  document: StateDocument,
+  input: {
+    sessionId: string;
+    reason: string;
+    source: WorkflowSource;
+    createdAt: string;
+  },
+): StoredHandoff {
+  const existing = document.handoffs.find(
+    (item) =>
+      item.sessionId === input.sessionId &&
+      item.status === "open" &&
+      item.reason === input.reason,
+  );
+  if (existing) {
+    existing.updatedAt = input.createdAt;
+    return existing;
+  }
+  const record: StoredHandoff = {
+    id: randomUUID(),
+    sessionId: input.sessionId,
+    reason: input.reason.slice(0, 500),
+    source: input.source,
+    status: "open",
+    createdAt: input.createdAt,
+    updatedAt: input.createdAt,
+  };
+  document.handoffs.push(record);
+  if (document.handoffs.length > 2_000) {
+    const resolvedIndex = document.handoffs.findIndex(
+      (item) => item.status === "resolved",
+    );
+    if (resolvedIndex >= 0) document.handoffs.splice(resolvedIndex, 1);
+  }
+  return record;
+}
+
+function publicHandoff(record: StoredHandoff): HandoffRecord {
+  return {
+    id: record.id,
+    sessionHash: createHash("sha256")
+      .update(record.sessionId)
+      .digest("hex")
+      .slice(0, 16),
+    reason: record.reason,
+    source: record.source,
+    status: record.status,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    ...(record.resolvedAt ? { resolvedAt: record.resolvedAt } : {}),
+  };
+}
+
 export async function updateWorkflow(
   sessionId: string,
   patch: {
@@ -218,6 +301,7 @@ export async function updateWorkflow(
     handoffReason?: string;
     confirmationTokenHash?: string;
     confirmationExpiresAt?: string;
+    source?: WorkflowSource;
   },
 ): Promise<WorkflowState> {
   return withWorkflowState((document) => {
@@ -234,6 +318,14 @@ export async function updateWorkflow(
       workflow.confirmationExpiresAt = patch.confirmationExpiresAt;
     }
     workflow.updatedAt = nowIso();
+    if (patch.stage === "handed_off" || workflow.stage === "handed_off") {
+      ensureOpenHandoff(document, {
+        sessionId,
+        reason: workflow.handoffReason ?? "unspecified",
+        source: patch.source ?? "system",
+        createdAt: workflow.updatedAt,
+      });
+    }
     return publicWorkflow(workflow as unknown as WorkflowState)!;
   });
 }
@@ -286,6 +378,9 @@ function bookInState(
     source: input.source,
     createdBy: input.source,
     confirmedAt: createdAt,
+    reminderAt: new Date(
+      Math.max(Date.parse(createdAt), Date.parse(startsAt) - config.reminderLeadMs),
+    ).toISOString(),
   };
   document.appointments.push(appointment);
 
@@ -558,6 +653,13 @@ export async function rescheduleAppointment(input: {
     appointment.endsAt = endsAt;
     appointment.source = input.source ?? "system";
     appointment.confirmedAt = nowIso();
+    appointment.reminderAt = new Date(
+      Math.max(Date.parse(appointment.confirmedAt), Date.parse(startsAt) - config.reminderLeadMs),
+    ).toISOString();
+    appointment.reminderSentAt = undefined;
+    appointment.reminderClaimedUntil = undefined;
+    appointment.reminderAttempts = 0;
+    appointment.reminderLastError = undefined;
     const workflow = ensureWorkflow(document, input.sessionId);
     workflow.stage = "confirmed";
     workflow.draft = {
@@ -573,5 +675,138 @@ export async function rescheduleAppointment(input: {
     clearConfirmation(workflow);
     workflow.updatedAt = nowIso();
     return { ok: true as const, appointment: appointment as unknown as Appointment };
+  });
+}
+
+
+/** Queryable handoff records, newest first. */
+export async function listHandoffs(
+  options: { status?: "open" | "resolved"; limit?: number } = {},
+): Promise<HandoffRecord[]> {
+  const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+  return readWorkflowState((document) =>
+    document.handoffs
+      .filter((item) => !options.status || item.status === options.status)
+      .slice()
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .slice(0, limit)
+      .map(publicHandoff),
+  );
+}
+
+export async function resolveHandoff(
+  id: string,
+): Promise<HandoffRecord | null> {
+  return withWorkflowState((document) => {
+    const record = document.handoffs.find((item) => item.id === id);
+    if (!record) return null;
+    if (record.status !== "resolved") {
+      record.status = "resolved";
+      record.resolvedAt = nowIso();
+      record.updatedAt = record.resolvedAt;
+    }
+    return publicHandoff(record);
+  });
+}
+
+/**
+ * Atomically claims due reminders using a lease so concurrent workers cannot
+ * both deliver the same appointment reminder. Failed deliveries clear the
+ * lease and are retried on a later pass; successful ones set reminderSentAt.
+ */
+export async function claimDueReminders(options: {
+  now?: Date;
+  limit?: number;
+} = {}): Promise<Appointment[]> {
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
+  const limit = Math.max(1, Math.min(100, options.limit ?? 20));
+  const claimedUntil = new Date(nowMs + config.reminderLeaseMs).toISOString();
+
+  return withWorkflowState((document) => {
+    const due = (document.appointments as unknown as Appointment[])
+      .filter((item) => {
+        if (item.status !== "confirmed" || item.reminderSentAt || !item.reminderAt) {
+          return false;
+        }
+        if (Date.parse(item.reminderAt) > nowMs) return false;
+        if (item.reminderClaimedUntil && Date.parse(item.reminderClaimedUntil) > nowMs) {
+          return false;
+        }
+        return true;
+      })
+      .sort((left, right) => left.reminderAt!.localeCompare(right.reminderAt!))
+      .slice(0, limit);
+
+    for (const appointment of due) {
+      appointment.reminderClaimedUntil = claimedUntil;
+      appointment.reminderAttempts = (appointment.reminderAttempts ?? 0) + 1;
+    }
+    return due.map((item) => ({ ...item }));
+  });
+}
+
+export async function markReminderSent(
+  appointmentId: string,
+  sentAt = new Date(),
+): Promise<Appointment | null> {
+  return withWorkflowState((document) => {
+    const appointment = document.appointments.find(
+      (item) => item.id === appointmentId,
+    );
+    if (!appointment) return null;
+    appointment.reminderSentAt = sentAt.toISOString();
+    appointment.reminderClaimedUntil = undefined;
+    appointment.reminderLastError = undefined;
+    return appointment as unknown as Appointment;
+  });
+}
+
+export async function markReminderFailed(
+  appointmentId: string,
+  message: string,
+): Promise<Appointment | null> {
+  return withWorkflowState((document) => {
+    const appointment = document.appointments.find(
+      (item) => item.id === appointmentId,
+    );
+    if (!appointment) return null;
+    appointment.reminderClaimedUntil = undefined;
+    appointment.reminderLastError = message.slice(0, 200);
+    return appointment as unknown as Appointment;
+  });
+}
+
+/** Observable reminder counts for operators. */
+export async function reminderSummary(
+  now = new Date(),
+): Promise<ReminderSummary> {
+  const nowMs = now.getTime();
+  return readWorkflowState((document) => {
+    const summary: ReminderSummary = {
+      due: 0,
+      upcoming: 0,
+      sent: 0,
+      failed: 0,
+      claimed: 0,
+    };
+    for (const item of document.appointments) {
+      if (item.status !== "confirmed") continue;
+      if (item.reminderSentAt) {
+        summary.sent += 1;
+        continue;
+      }
+      if (item.reminderLastError) summary.failed += 1;
+      if (item.reminderClaimedUntil && Date.parse(item.reminderClaimedUntil) > nowMs) {
+        summary.claimed += 1;
+        continue;
+      }
+      if (item.reminderAt && Date.parse(item.reminderAt) <= nowMs) {
+        summary.due += 1;
+      } else {
+        summary.upcoming += 1;
+      }
+    }
+    return summary;
   });
 }

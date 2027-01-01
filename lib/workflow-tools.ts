@@ -344,12 +344,14 @@ export async function listMyAppointmentsFromTool(sessionId: string | undefined):
 export async function requestHumanHandoff(
   sessionId: string | undefined,
   argumentsJson: string,
+  source: WorkflowSource = "system",
 ): Promise<string> {
   const reason = stringArg(argsOf(argumentsJson), "reason") || "unspecified";
   if (sessionId) {
     await updateWorkflow(sessionId, {
       stage: "handed_off",
       handoffReason: reason,
+      source,
     });
   }
   return JSON.stringify({ ok: true, handoff: true, reason });
@@ -376,7 +378,7 @@ export async function runWorkflowTool(
     case "list_my_appointments":
       return listMyAppointmentsFromTool(sessionId);
     case "handoff_to_human":
-      return requestHumanHandoff(sessionId, argumentsJson);
+      return requestHumanHandoff(sessionId, argumentsJson, source);
     default:
       return null;
   }
