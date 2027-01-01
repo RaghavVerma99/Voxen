@@ -34,6 +34,8 @@ interface UsageReport {
 interface BillingLine {
   accountId: string;
   plan: PublicAccount["plan"];
+  period: string;
+  rateVersion: string;
   baseMicros: number;
   requestMicros: number;
   usageMicros: number;
@@ -44,6 +46,26 @@ interface BillingLine {
 }
 
 interface BillingReport {
+  period: string;
+  rate: { version: string; currency: string; rounding: string };
+  reconciliation: {
+    reconciled: boolean;
+    totals: {
+      expectedMicros: number;
+      invoicedMicros: number;
+      differenceMicros: number;
+    };
+  };
+  invoices: Array<{
+    id: string;
+    providerInvoiceId: string;
+    accountId: string;
+    period: string;
+    status: string;
+    amountMicros: number;
+    currency: string;
+    rateVersion: string;
+  }>;
   lines: BillingLine[];
   totals: {
     baseMicros: number;
@@ -62,6 +84,7 @@ interface OperationsPayload {
   ready: { aiConfigured: boolean; accessConfigured: boolean; configErrors: string[]; stateOk: boolean };
   appointments: Array<{ confirmationCode: string; startsAt: string; endsAt: string; status: string; service?: string; name?: string; email?: string; phone?: string }>;
   handoffs: Array<{ sessionHash: string; reason: string; updatedAt: string }>;
+  reminders?: { due: number; upcoming: number; sent: number; failed: number; claimed: number };
 }
 
 function money(micros: number): string {
@@ -70,6 +93,7 @@ function money(micros: number): string {
 
 export default function AdminDashboard() {
   const [adminKey, setAdminKey] = useState("");
+  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
   const [accounts, setAccounts] = useState<PublicAccount[]>([]);
   const [usage, setUsage] = useState<UsageReport | null>(null);
   const [billing, setBilling] = useState<BillingReport | null>(null);
@@ -118,7 +142,9 @@ export default function AdminDashboard() {
       const [accountData, usageData, billingData, operationsResult] = await Promise.all([
         request<{ accounts: PublicAccount[] }>("/api/admin/accounts"),
         request<UsageReport>("/api/admin/usage"),
-        request<BillingReport>("/api/admin/billing"),
+        request<BillingReport>(
+          `/api/admin/billing?period=${encodeURIComponent(period)}`,
+        ),
         request<OperationsPayload>("/api/admin/operations").catch(() => null),
       ]);
       setAccounts(accountData.accounts);
@@ -138,7 +164,7 @@ export default function AdminDashboard() {
     } finally {
       setBusy(false);
     }
-  }, [request]);
+  }, [period, request]);
 
   function saveKey(value: string) {
     setAdminKey(value);
@@ -209,6 +235,15 @@ export default function AdminDashboard() {
             value={adminKey}
             placeholder="x-admin-key"
             onChange={(event) => saveKey(event.target.value)}
+          />
+        </label>
+        <label className="admin-field">
+          Billing period (UTC)
+          <input
+            className="admin-input"
+            value={period}
+            placeholder="YYYY-MM"
+            onChange={(event) => setPeriod(event.target.value)}
           />
         </label>
         <button
@@ -300,6 +335,12 @@ export default function AdminDashboard() {
             ) : null}
           </div>
           <div>
+            <h3 className="admin-subhead">Reminders</h3>
+            <dl className="admin-stats">
+              <dt>Due now</dt><dd>{operations?.reminders?.due ?? 0}</dd>
+              <dt>Sent</dt><dd>{operations?.reminders?.sent ?? 0}</dd>
+              <dt>Failed</dt><dd>{operations?.reminders?.failed ?? 0}</dd>
+            </dl>
             <h3 className="admin-subhead">Recent handoffs</h3>
             {operations?.handoffs.length ? (
               <ul className="admin-list">
@@ -416,6 +457,14 @@ export default function AdminDashboard() {
 
       <section className="admin-panel admin-table-panel">
         <h2>Billing by account</h2>
+        <p className="admin-sub">
+          Period {billing?.period ?? period} · rate card{" "}
+          {billing?.rate?.version ?? "—"} · reconciliation{" "}
+          {billing?.reconciliation?.reconciled ? "matched" : "needs review"}
+          {billing?.reconciliation?.totals
+            ? ` (expected ${money(billing.reconciliation.totals.expectedMicros)}, invoiced ${money(billing.reconciliation.totals.invoicedMicros)})`
+            : ""}
+        </p>
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead>
@@ -442,6 +491,35 @@ export default function AdminDashboard() {
             </tbody>
           </table>
         </div>
+        <h3 className="admin-subhead">Provider invoices</h3>
+        {billing?.invoices?.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
+                  <th>Account</th>
+                  <th>Status</th>
+                  <th>Amount</th>
+                  <th>Rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {billing.invoices.map((invoice) => (
+                  <tr key={invoice.id}>
+                    <td><code>{invoice.providerInvoiceId}</code></td>
+                    <td>{invoice.accountId}</td>
+                    <td>{invoice.status}</td>
+                    <td>{money(invoice.amountMicros)} {invoice.currency}</td>
+                    <td>{invoice.rateVersion}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="admin-sub">No finalized provider invoices for this period.</p>
+        )}
       </section>
     </main>
   );
