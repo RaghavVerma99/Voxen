@@ -16,7 +16,15 @@ export async function GET(request: NextRequest) {
     const wantsDetail = request.nextUrl.searchParams.get("detail") === "1";
     const wantsVerify = request.nextUrl.searchParams.get("verify") === "1";
     const guarded = wantsDetail || wantsVerify;
-    const limits = guarded ? await guardRequest(request, "health") : undefined;
+    // `?verify=1` tests the shared access code from the login gate, which may
+    // run before an identity cookie exists in identity mode.
+    const limits = guarded
+      ? await guardRequest(
+          request,
+          "health",
+          wantsVerify && !wantsDetail ? { skipIdentity: true } : undefined,
+        )
+      : undefined;
 
     const payload: Record<string, unknown> = {
       status: "ok",
@@ -24,6 +32,7 @@ export async function GET(request: NextRequest) {
       version: config.appVersion,
       uptime_seconds: Math.round(process.uptime()),
       access_required: accessRequired,
+      identity_required: config.identityRequired,
       // Small client-side feature hint; the token route still independently
       // checks the flag before exposing any Realtime capability.
       realtime_enabled: config.realtimeEnabled && isAiConfigured(),
