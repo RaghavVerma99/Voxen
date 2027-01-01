@@ -6,7 +6,11 @@ import { guardRequest, rateLimitHeaders } from "@/lib/guard";
 import { jsonOk, toErrorResponse } from "@/lib/http";
 import { requireAdmin } from "@/lib/identity";
 import { stateBackend } from "@/lib/state";
-import { listAppointments } from "@/lib/workflow-store";
+import {
+  listAppointments,
+  listHandoffs,
+  reminderSummary,
+} from "@/lib/workflow-store";
 
 export const dynamic = "force-dynamic";
 
@@ -25,17 +29,8 @@ export async function GET(request: NextRequest) {
 
     const appointments = await listAppointments();
     const recentAppointments = appointments.slice(-10).reverse();
-    const handoffs = await stateBackend().read((document) =>
-      Object.values(document.workflows)
-        .filter((workflow) => workflow.stage === "handed_off")
-        .map((workflow) => ({
-          sessionHash: workflow.sessionId.slice(0, 8),
-          reason: workflow.handoffReason ?? "unspecified",
-          updatedAt: workflow.updatedAt,
-        }))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .slice(0, 10),
-    );
+    const handoffs = await listHandoffs({ status: "open", limit: 10 });
+    const reminders = await reminderSummary();
 
     return jsonOk(
       {
@@ -47,6 +42,7 @@ export async function GET(request: NextRequest) {
         },
         appointments: recentAppointments,
         handoffs,
+        reminders,
       },
       requestId,
       200,
