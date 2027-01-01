@@ -24,6 +24,7 @@ import {
 
 const KEY_PATTERN = /^vk_[A-Za-z0-9_-]{32,128}$/;
 const DEV_SECRET = "voxen-local-development-secret";
+export const BROWSER_SESSION_COOKIE = "voxen_session";
 
 export interface IdentityContext {
   accountId: string;
@@ -100,6 +101,94 @@ function hasBootstrapAdminKey(request: NextRequest): boolean {
   const expected = config.adminApiKey.trim();
   const provided = request.headers.get("x-admin-key")?.trim() ?? "";
   return Boolean(expected && provided && safeEqual(provided, expected));
+}
+
+function signSessionPayload(payload: string): string {
+  return createHmac("sha256", activeSecret()).update(payload).digest("base64url");
+}
+
+function browserSessionToken(accountId: string): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + Math.max(1_000, config.browserSessionTtlMs);
+  const payload = Buffer.from(
+    JSON.stringify({ sub: accountId, exp: Math.floor(expiresAt / 1_000) }),
+  ).toString("base64url");
+  return { token: `${payload}.${signSessionPayload(payload)}`, expiresAt };
+}
+
+async function resolveActiveAccountByKey(key: string): Promise<StoredAccount> {
+  if (!KEY_PATTERN.test(key)) {
+    throw new AppError("AUTH_INVALID", "Invalid API key format.", 401);
+  }
+  const keyHash = hashApiKey(key);
+  return stateBackend().read((document) => {
+    const account = Object.values(document.accounts).find(
+      (candidate) =>
+        candidate.status === "active" && safeEqual(candidate.keyHash, keyHash),
+    );
+    if (!account) {
+      throw new AppError("AUTH_INVALID", "Invalid or disabled API key.", 401);
+    }
+    return account;
+  });
+}
+
+/**
+ * Exchanges an account API key for a signed HttpOnly browser session cookie.
+ * The key itself is never stored in browser storage; the cookie can be revoked
+ * by disabling the account or rotating IDENTITY_SECRET.
+ */
+export async function createBrowserSession(apiKey: string): Promise<{
+  account: PublicAccount;
+  token: string;
+  expiresAt: string;
+  maxAgeSeconds: number;
+}> {
+  const account = await resolveActiveAccountByKey(apiKey.trim());
+  const session = browserSessionToken(account.id);
+  return {
+    account: publicAccount(account),
+    token: session.token,
+    expiresAt: new Date(session.expiresAt).toISOString(),
+    maxAgeSeconds: Math.max(1, Math.floor(config.browserSessionTtlMs / 1_000)),
+  };
+}
+
+async function identityFromBrowserSession(
+  request: NextRequest,
+): Promise<IdentityContext | null> {
+  const raw = request.cookies.get(BROWSER_SESSION_COOKIE)?.value ?? "";
+  if (!raw) return null;
+  const [payload, signature] = raw.split(".");
+  if (!payload || !signature) {
+    throw new AppError("AUTH_INVALID", "Invalid browser session.", 401);
+  }
+  if (!safeEqual(signature, signSessionPayload(payload))) {
+    throw new AppError("AUTH_INVALID", "Invalid browser session.", 401);
+  }
+  let parsed: { sub?: unknown; exp?: unknown };
+  try {
+    parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      sub?: unknown;
+      exp?: unknown;
+    };
+  } catch {
+    throw new AppError("AUTH_INVALID", "Invalid browser session.", 401);
+  }
+  if (
+    typeof parsed.sub !== "string" ||
+    typeof parsed.exp !== "number" ||
+    !Number.isFinite(parsed.exp) ||
+    parsed.exp * 1_000 <= Date.now()
+  ) {
+    throw new AppError("AUTH_INVALID", "Expired browser session.", 401);
+  }
+  const account = await stateBackend().read(
+    (document) => document.accounts[parsed.sub as string] ?? null,
+  );
+  if (!account || account.status !== "active") {
+    throw new AppError("AUTH_INVALID", "Invalid or disabled browser session.", 401);
+  }
+  return { accountId: account.id, plan: account.plan, role: account.role };
 }
 
 function cleanName(value: unknown): string {
@@ -203,6 +292,8 @@ export async function identityFromRequest(
   const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
   const raw = bearer ?? request.headers.get("x-api-key") ?? "";
   if (!raw.trim()) {
+    const cookieIdentity = await identityFromBrowserSession(request);
+    if (cookieIdentity) return cookieIdentity;
     if (isIdentityMisconfigured()) {
       throw new AppError(
         "CONFIG_ERROR",
@@ -211,31 +302,21 @@ export async function identityFromRequest(
       );
     }
     if (config.identityRequired) {
-      throw new AppError("AUTH_REQUIRED", "An API key is required.", 401);
+      throw new AppError(
+        "AUTH_REQUIRED",
+        "An API key or browser session is required.",
+        401,
+      );
     }
     return null;
   }
 
-  const key = raw.trim();
-  if (!KEY_PATTERN.test(key)) {
-    throw new AppError("AUTH_INVALID", "Invalid API key format.", 401);
-  }
-
-  const keyHash = hashApiKey(key);
-  return stateBackend().read((document) => {
-    const account = Object.values(document.accounts).find(
-      (candidate) =>
-        candidate.status === "active" && safeEqual(candidate.keyHash, keyHash),
-    );
-    if (!account) {
-      throw new AppError("AUTH_INVALID", "Invalid or disabled API key.", 401);
-    }
-    return {
-      accountId: account.id,
-      plan: account.plan,
-      role: account.role,
-    };
-  });
+  const account = await resolveActiveAccountByKey(raw.trim());
+  return {
+    accountId: account.id,
+    plan: account.plan,
+    role: account.role,
+  };
 }
 
 /**

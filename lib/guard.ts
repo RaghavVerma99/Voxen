@@ -82,15 +82,18 @@ export interface GuardResult extends RateLimitResult {
 export async function guardRequest(
   request: NextRequest,
   route: string,
+  options: { skipIdentity?: boolean } = {},
 ): Promise<GuardResult> {
   let identity: IdentityContext | null = null;
   let identityError: unknown;
-  try {
-    identity = await identityFromRequest(request);
-  } catch (err) {
-    // Count invalid-key attempts first, then surface the auth error after the
-    // rate-limit decision so they cannot bypass the shared bucket.
-    identityError = err;
+  if (!options.skipIdentity) {
+    try {
+      identity = await identityFromRequest(request);
+    } catch (err) {
+      // Count invalid-key attempts first, then surface the auth error after the
+      // rate-limit decision so they cannot bypass the shared bucket.
+      identityError = err;
+    }
   }
 
   const subject = identity ? `account:${identity.accountId}` : clientAddress(request);
