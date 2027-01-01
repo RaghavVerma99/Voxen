@@ -15,55 +15,18 @@ import {
   MessageRow,
   TypingRow,
   WaveBars,
-  type Entry,
 } from "./voice-agent/Messages";
-import {
-  RealtimeVoiceSession,
-  type RealtimeFunctionCallPayload,
-  type RealtimeTurnMetrics,
-} from "./voice-agent/realtime";
+import { detectRealtimeSupport } from "./voice-agent/realtime";
 import { ApiError, consumeSse, errorFromResponse } from "./voice-agent/stream";
 import { useAudioQueue } from "./voice-agent/useAudioQueue";
+import { useConversation, type Status } from "./voice-agent/useConversation";
+import { useLiveVoice } from "./voice-agent/useLiveVoice";
 import { useRecorder } from "./voice-agent/useRecorder";
+import {
+  useWorkflow,
+  type WorkflowPayload,
+} from "./voice-agent/useWorkflow";
 
-type Status = "idle" | "recording" | "thinking" | "speaking" | "live";
-
-interface HistoryPayload {
-  history?: Array<{ role: string; content: string }>;
-}
-
-interface WorkflowSnapshot {
-  stage: string;
-  draft?: { startsAt?: string; email?: string; name?: string; phone?: string; service?: string; notes?: string };
-  handoffReason?: string;
-}
-
-interface AppointmentRecord {
-  confirmationCode: string;
-  startsAt: string;
-  endsAt: string;
-  status: string;
-  email?: string;
-  name?: string;
-  phone?: string;
-  service?: string;
-  notes?: string;
-}
-
-interface WorkflowPayload {
-  workflow?: WorkflowSnapshot | null;
-  appointments?: AppointmentRecord[];
-}
-
-interface ShareState {
-  headline: string;
-  actionItems: string[];
-  url: string;
-  token: string;
-  expiresAt: string;
-}
-
-const SESSION_KEY = "voxen.session_id";
 const CODE_KEY = "voxen.access_code";
 const MAX_RECORD_SECONDS = 60;
 const MAX_MESSAGE_CHARS = 4_000;
@@ -82,23 +45,6 @@ const SUGGESTIONS = [
   "Help me prep for a system design interview.",
   "Compare Postgres and SQLite for a side project.",
 ];
-
-function randomUUIDFallback(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
-    const random = (Math.random() * 16) | 0;
-    const value = char === "x" ? random : (random & 0x3) | 0x8;
-    return value.toString(16);
-  });
-}
-
-function createSessionId(): string {
-  const id = randomUUIDFallback();
-  window.localStorage.setItem(SESSION_KEY, id);
-  return id;
-}
 
 function formatTime(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -124,111 +70,136 @@ async function verifyAccess(code: string): Promise<AccessResult> {
 export default function VoiceAgent() {
   const [booting, setBooting] = useState(true);
   const [accessRequired, setAccessRequired] = useState(false);
+  const [identityRequired, setIdentityRequired] = useState(false);
+  const [authenticated, setAuthenticated] = useState(true);
   const [accessCode, setAccessCode] = useState("");
   const [accessBusy, setAccessBusy] = useState(false);
   const [accessError, setAccessError] = useState("");
 
-  const [sessionId, setSessionId] = useState("");
   const [realtimeAvailable, setRealtimeAvailable] = useState(false);
-  const [liveMode, setLiveMode] = useState(false);
-  const [status, setStatus] = useState<Status>("idle");
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [realtimeNotice, setRealtimeNotice] = useState("");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [workflow, setWorkflow] = useState<WorkflowSnapshot | null>(null);
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
-  const [share, setShare] = useState<ShareState | null>(null);
-  const [shareBusy, setShareBusy] = useState(false);
-  const [rescheduleCode, setRescheduleCode] = useState<string | null>(null);
-  const [rescheduleAt, setRescheduleAt] = useState("");
-  const [apptBusy, setApptBusy] = useState(false);
 
-  const sessionRef = useRef("");
-  const counterRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
-  const liveRef = useRef<RealtimeVoiceSession | null>(null);
-  const liveUserEntryRef = useRef<string | null>(null);
-  const liveAgentEntryRef = useRef<string | null>(null);
-  const liveUserTextRef = useRef("");
-  const liveAssistantTextRef = useRef("");
-  const textBufferRef = useRef<Map<string, string>>(new Map());
-  const flushFrameRef = useRef<number | null>(null);
-  const hydratedRef = useRef("");
-  const activityRef = useRef(false);
   const mutedRef = useRef(muted);
   const recordingRef = useRef(false);
+  const hydrateRef = useRef<(id: string) => void>(() => {});
 
   mutedRef.current = muted;
 
   const audio = useAudioQueue();
 
-  const addEntry = useCallback((role: Entry["role"], text: string): string => {
-    counterRef.current += 1;
-    const id = `entry-${counterRef.current}`;
-    setEntries((previous) => [
-      ...previous,
-      { id, role, text, at: Date.now() },
-    ]);
-    activityRef.current = true;
-    return id;
-  }, []);
-
-  const dismissEntry = useCallback((id: string) => {
-    setEntries((previous) => previous.filter((entry) => entry.id !== id));
-  }, []);
-
-  const flushText = useCallback(() => {
-    flushFrameRef.current = null;
-    if (textBufferRef.current.size === 0) return;
-
-    const updates = new Map(textBufferRef.current);
-    textBufferRef.current.clear();
-    setEntries((previous) =>
-      previous.map((entry) => {
-        const delta = updates.get(entry.id);
-        return delta ? { ...entry, text: entry.text + delta } : entry;
-      }),
-    );
-  }, []);
-
-  const queueText = useCallback(
-    (id: string, delta: string) => {
-      textBufferRef.current.set(
-        id,
-        (textBufferRef.current.get(id) ?? "") + delta,
-      );
-      if (flushFrameRef.current === null) {
-        flushFrameRef.current = window.requestAnimationFrame(flushText);
-      }
-    },
-    [flushText],
+  const authHeaders = useCallback(
+    (): Record<string, string> =>
+      accessCode ? { "x-access-code": accessCode } : {},
+    [accessCode],
   );
 
-  const flushNow = useCallback(() => {
-    if (flushFrameRef.current !== null) {
-      window.cancelAnimationFrame(flushFrameRef.current);
-      flushFrameRef.current = null;
+  const clearAccessState = useCallback(() => {
+    window.localStorage.removeItem(CODE_KEY);
+    setAccessCode("");
+    if (identityRequired) {
+      setAuthenticated(false);
+    } else {
+      setAccessRequired(true);
     }
-    flushText();
-  }, [flushText]);
+  }, [identityRequired]);
 
-  const replaceEntryText = useCallback((id: string, text: string) => {
-    setEntries((previous) =>
-      previous.map((entry) => (entry.id === id ? { ...entry, text } : entry)),
-    );
-  }, []);
-
-  const fail = useCallback(
-    (error: unknown) => {
-      const message =
-        error instanceof Error ? error.message : "Something went wrong.";
-      addEntry("error", message);
-      setStatus("idle");
+  const handleUnauthorized = useCallback(
+    (response: Response): boolean => {
+      if (response.status !== 401) return false;
+      clearAccessState();
+      return true;
     },
-    [addEntry],
+    [clearAccessState],
   );
+
+  const gated =
+    (accessRequired && !accessCode) || (identityRequired && !authenticated);
+
+  const conversation = useConversation({
+    booting,
+    gated,
+    authHeaders,
+    onHydrateSession: useCallback(
+      (id: string) => hydrateRef.current(id),
+      [],
+    ),
+  });
+  const {
+    status,
+    setStatus,
+    entries,
+    addEntry,
+    dismissEntry,
+    flushNow,
+    queueText,
+    replaceEntryText,
+    fail,
+    sessionId,
+    sessionRef,
+    adoptSession,
+    startFreshSession,
+  } = conversation;
+
+  const workflowApi = useWorkflow({
+    getSessionId: useCallback(() => sessionRef.current, [sessionRef]),
+    authHeaders,
+    handleUnauthorized,
+    addEntry,
+    fail,
+    errorFromResponse,
+  });
+  const {
+    workflow,
+    appointments,
+    share,
+    shareBusy,
+    rescheduleCode,
+    setRescheduleCode,
+    rescheduleAt,
+    setRescheduleAt,
+    apptBusy,
+    applyWorkflow,
+    loadWorkflow,
+    cancelAppointmentAction,
+    rescheduleAppointmentAction,
+    shareTranscript,
+    revokeShareLink,
+    resetWorkflow,
+  } = workflowApi;
+  hydrateRef.current = loadWorkflow;
+
+  const liveApi = useLiveVoice({
+    realtimeAvailable,
+    busy,
+    accessCode,
+    getSessionId: useCallback(() => sessionRef.current, [sessionRef]),
+    authHeaders,
+    handleUnauthorized,
+    onLiveUnauthorized: clearAccessState,
+    addEntry,
+    queueText,
+    flushNow,
+    replaceEntryText,
+    setStatus,
+    applyWorkflow,
+    abortStream: useCallback(() => streamAbortRef.current?.abort(), []),
+    stopAudio: audio.stop,
+  });
+  const {
+    liveMode,
+    liveRef,
+    toggleLive,
+    resetLiveState,
+    setLiveMuted,
+    sendLiveText,
+    interruptLive,
+    stopLive,
+  } = liveApi;
 
   const recorder = useRecorder({
     maxSeconds: MAX_RECORD_SECONDS,
@@ -246,97 +217,24 @@ export default function VoiceAgent() {
 
   recordingRef.current = recorder.recording;
 
-  const authHeaders = useCallback(
-    (): Record<string, string> =>
-      accessCode ? { "x-access-code": accessCode } : {},
-    [accessCode],
-  );
-
-  const handleUnauthorized = useCallback((response: Response): boolean => {
-    if (response.status !== 401) return false;
-    window.localStorage.removeItem(CODE_KEY);
-    setAccessCode("");
-    setAccessRequired(true);
-    return true;
-  }, []);
-
-  const applyWorkflow = useCallback((payload: WorkflowPayload) => {
-    setWorkflow(payload.workflow ?? null);
-    setAppointments(payload.appointments ?? []);
-  }, []);
-
-  const loadWorkflow = useCallback(
-    async (id: string) => {
-      try {
-        const response = await fetch(
-          `/api/workflow?session_id=${encodeURIComponent(id)}`,
-          { headers: authHeaders(), cache: "no-store" },
-        );
-        if (!response.ok) return;
-        applyWorkflow((await response.json()) as WorkflowPayload);
-      } catch {
-        // Scheduling state is optional; the conversation still works.
-      }
-    },
-    [applyWorkflow, authHeaders],
-  );
-
-  const adoptSession = useCallback((id: string) => {
-    if (!id || id === sessionRef.current) return;
-    sessionRef.current = id;
-    hydratedRef.current = id;
-    window.localStorage.setItem(SESSION_KEY, id);
-    setSessionId(id);
-  }, []);
+  useEffect(() => {
+    if (recorder.recording) setStatus("recording");
+  }, [recorder.recording, setStatus]);
 
   useEffect(() => {
-    const existing = window.localStorage.getItem(SESSION_KEY);
-    if (existing) {
-      sessionRef.current = existing;
-      setSessionId(existing);
-      return;
-    }
-    const fallback = randomUUIDFallback();
-    sessionRef.current = fallback;
-    setSessionId(fallback);
-  }, []);
+    const node = scrollRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [entries, status]);
 
+  // `audio` is a fresh facade object on every render, so depending on it would
+  // tear down an in-flight stream whenever playback state changed.
+  const stopAudio = audio.stop;
   useEffect(() => {
-    if (booting) return;
-    if (accessRequired && !accessCode) return;
-    if (window.localStorage.getItem(SESSION_KEY)) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const response = await fetch("/api/session", {
-          method: "POST",
-          headers: authHeaders(),
-          cache: "no-store",
-        });
-        if (cancelled) return;
-        if (response.ok) {
-          const data = (await response.json()) as { session_id?: unknown };
-          if (typeof data.session_id === "string" && data.session_id) {
-            window.localStorage.setItem(SESSION_KEY, data.session_id);
-            sessionRef.current = data.session_id;
-            setSessionId(data.session_id);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to local fallback.
-      }
-      if (!cancelled && !window.localStorage.getItem(SESSION_KEY)) {
-        const fallback = randomUUIDFallback();
-        window.localStorage.setItem(SESSION_KEY, fallback);
-        sessionRef.current = fallback;
-        setSessionId(fallback);
-      }
-    })();
     return () => {
-      cancelled = true;
+      streamAbortRef.current?.abort();
+      stopAudio();
     };
-  }, [accessCode, accessRequired, authHeaders, booting]);
+  }, [stopAudio]);
 
   useEffect(() => {
     let cancelled = false;
@@ -346,11 +244,19 @@ export default function VoiceAgent() {
         const response = await fetch("/api/health", { cache: "no-store" });
         const data = (await response.json()) as {
           access_required?: boolean;
+          identity_required?: boolean;
           realtime_enabled?: boolean;
         };
 
         if (cancelled) return;
-        setRealtimeAvailable(data.realtime_enabled === true);
+
+        if (data.realtime_enabled === true) {
+          const support = detectRealtimeSupport();
+          setRealtimeAvailable(support.supported);
+          setRealtimeNotice(support.reason ?? "");
+        } else {
+          setRealtimeAvailable(false);
+        }
 
         if (data.access_required) {
           setAccessRequired(true);
@@ -358,6 +264,26 @@ export default function VoiceAgent() {
           if (stored) {
             const result = await verifyAccess(stored);
             if (!cancelled && result === "ok") setAccessCode(stored);
+          }
+        }
+
+        if (data.identity_required) {
+          setIdentityRequired(true);
+          setAuthenticated(false);
+          try {
+            const probe = await fetch("/api/auth/session", {
+              cache: "no-store",
+            });
+            if (probe.ok) {
+              const body = (await probe.json()) as {
+                authenticated?: boolean;
+              };
+              if (!cancelled && body.authenticated === true) {
+                setAuthenticated(true);
+              }
+            }
+          } catch {
+            // Stay gated; the login form surfaces connectivity errors.
           }
         }
       } catch {
@@ -371,69 +297,6 @@ export default function VoiceAgent() {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    if (recorder.recording) setStatus("recording");
-  }, [recorder.recording]);
-
-  useEffect(() => {
-    const node = scrollRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [entries, status]);
-
-  // `audio` is a fresh facade object on every render, so depending on it would
-  // tear down an in-flight stream whenever playback state changed.
-  const stopAudio = audio.stop;
-  useEffect(() => {
-    return () => {
-      streamAbortRef.current?.abort();
-      if (flushFrameRef.current !== null) {
-        window.cancelAnimationFrame(flushFrameRef.current);
-      }
-      stopAudio();
-      const live = liveRef.current;
-      liveRef.current = null;
-      void live?.stop();
-    };
-  }, [stopAudio]);
-
-  useEffect(() => {
-    if (!sessionId || booting) return;
-    if (accessRequired && !accessCode) return;
-    if (hydratedRef.current === sessionId) return;
-    hydratedRef.current = sessionId;
-    void loadWorkflow(sessionId);
-
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const response = await fetch("/api/history", {
-          headers: { ...authHeaders(), "x-session-id": sessionId },
-          cache: "no-store",
-        });
-        if (!response.ok) return;
-
-        const data = (await response.json()) as HistoryPayload;
-        if (cancelled || activityRef.current || !data.history?.length) return;
-
-        setEntries(
-          data.history.map((message, index) => ({
-            id: `history-${index}`,
-            role: message.role === "user" ? "user" : "agent",
-            text: message.content,
-            at: 0,
-          })),
-        );
-      } catch {
-        // History is a convenience; a fresh session still works.
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, booting, accessRequired, accessCode, authHeaders, loadWorkflow]);
 
   async function handleAccessSubmit(code: string) {
     setAccessBusy(true);
@@ -454,187 +317,51 @@ export default function VoiceAgent() {
     setAccessCode(code);
   }
 
-  async function executeLiveTool(call: RealtimeFunctionCallPayload): Promise<string> {
-    setStatus("thinking");
+  async function handleIdentitySubmit(apiKey: string, code: string) {
+    setAccessBusy(true);
+    setAccessError("");
     try {
-      const response = await fetch("/api/realtime/tool", {
+      if (accessRequired && code) {
+        const result = await verifyAccess(code);
+        if (result === "rate_limited") {
+          setAccessError("Too many attempts. Wait a minute and try again.");
+          return;
+        }
+        if (result !== "ok") {
+          setAccessError("That access code didn't work. Check it and try again.");
+          return;
+        }
+      }
+      const response = await fetch("/api/auth/session", {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...authHeaders(),
+          ...(code ? { "x-access-code": code } : {}),
         },
-        body: JSON.stringify({
-          session_id: sessionRef.current,
-          call_id: call.callId,
-          realtime_token: liveRef.current?.getToolToken() ?? "",
-          name: call.name,
-          arguments: call.argumentsJson,
-        }),
+        body: JSON.stringify({ api_key: apiKey }),
         cache: "no-store",
       });
       if (!response.ok) {
-        handleUnauthorized(response);
-        throw await errorFromResponse(response);
-      }
-      const data = (await response.json()) as { output?: unknown };
-      return typeof data.output === "string"
-        ? data.output
-        : JSON.stringify({ ok: false, reason: "The tool returned no output." });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      addEntry("error", `Live tool failed: ${message}`);
-      return JSON.stringify({ ok: false, reason: message });
-    }
-  }
-
-  async function commitLiveTurn(metrics: RealtimeTurnMetrics): Promise<void> {
-    const userText = liveUserTextRef.current.trim();
-    const assistantText = liveAssistantTextRef.current.trim();
-    liveUserTextRef.current = "";
-    liveAssistantTextRef.current = "";
-    flushNow();
-    setStatus("live");
-
-    if (!userText && !assistantText) return;
-
-    try {
-      const response = await fetch("/api/realtime/turn", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...authHeaders(),
-        },
-        body: JSON.stringify({
-          session_id: sessionRef.current,
-          user_text: userText,
-          assistant_text: assistantText,
-          interrupted: metrics.interrupted,
-          elapsed_ms: metrics.elapsedMs,
-          milestones_ms: metrics.milestonesMs,
-          stages_ms: metrics.stagesMs,
-          tool_calls: metrics.toolCalls,
-        }),
-        cache: "no-store",
-      });
-      if (!response.ok) {
-        handleUnauthorized(response);
-        throw await errorFromResponse(response);
-      }
-      applyWorkflow((await response.json()) as WorkflowPayload);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      addEntry("error", `Could not save the live turn: ${message}`);
-    }
-  }
-
-  async function startLive() {
-    if (!realtimeAvailable || liveRef.current || busy) return;
-
-    streamAbortRef.current?.abort();
-    audio.stop();
-    flushNow();
-    liveUserEntryRef.current = null;
-    liveAgentEntryRef.current = null;
-    liveUserTextRef.current = "";
-    liveAssistantTextRef.current = "";
-
-    const session = new RealtimeVoiceSession({
-      onUserDelta: (delta) => {
-        if (!liveUserEntryRef.current) {
-          liveUserEntryRef.current = addEntry("user", "");
-        }
-        queueText(liveUserEntryRef.current, delta);
-        setStatus("recording");
-      },
-      onUserTranscript: (transcript) => {
-        flushNow();
-        liveUserTextRef.current = transcript;
-        if (liveUserEntryRef.current) {
-          replaceEntryText(liveUserEntryRef.current, transcript);
-        } else {
-          addEntry("user", transcript);
-        }
-        liveUserEntryRef.current = null;
-        setStatus("thinking");
-      },
-      onAssistantDelta: (delta) => {
-        liveAssistantTextRef.current += delta;
-        if (!liveAgentEntryRef.current) {
-          flushNow();
-          liveAgentEntryRef.current = addEntry("agent", "");
-        }
-        queueText(liveAgentEntryRef.current, delta);
-        setStatus("speaking");
-      },
-      onSpeechStarted: () => {
-        flushNow();
-        liveAgentEntryRef.current = null;
-        setStatus("recording");
-      },
-      onInterrupted: () => {
-        flushNow();
-        liveAgentEntryRef.current = null;
-        setStatus("live");
-      },
-      onResponseDone: (metrics) => {
-        void commitLiveTurn(metrics);
-      },
-      onToolCall: (call) => executeLiveTool(call),
-      onError: (message) => addEntry("error", message),
-      onAudioBlocked: () =>
-        addEntry("error", "Your browser blocked live audio. Tap Sound on to listen."),
-      onClosed: () => {
-        setLiveMode(false);
-        setStatus("idle");
-        addEntry(
-          "error",
-          "The live session ended. Standard voice mode is still available.",
+        const body = (await response.json().catch(() => ({}))) as {
+          detail?: { error_code?: string };
+        };
+        setAccessError(
+          body.detail?.error_code === "ACCESS_DENIED"
+            ? "That access code didn't work. Check it and try again."
+            : "That API key didn't work. Check it and try again.",
         );
-      },
-    });
-
-    liveRef.current = session;
-    setStatus("thinking");
-
-    try {
-      await session.start({
-        sessionId: sessionRef.current,
-        accessCode,
-      });
-      setLiveMode(true);
-      setStatus("live");
-    } catch (error) {
-      // A user-initiated stop clears the ref while setup is still in flight.
-      if (liveRef.current !== session) return;
-
-      liveRef.current = null;
-      await session.stop();
-
-      if (error instanceof ApiError && error.status === 401) {
-        window.localStorage.removeItem(CODE_KEY);
-        setAccessCode("");
-        setAccessRequired(true);
+        return;
       }
-
-      const message =
-        error instanceof Error ? error.message : "Live voice could not start.";
-      addEntry("error", `${message} Standard voice mode is still available.`);
-      setLiveMode(false);
-      setStatus("idle");
+      if (code) {
+        window.localStorage.setItem(CODE_KEY, code);
+        setAccessCode(code);
+      }
+      setAuthenticated(true);
+    } catch {
+      setAccessError("Sign in is unavailable right now. Try again shortly.");
+    } finally {
+      setAccessBusy(false);
     }
-  }
-
-  async function stopLive() {
-    const session = liveRef.current;
-    liveRef.current = null;
-    setLiveMode(false);
-    setStatus("idle");
-    if (session) await session.stop();
-  }
-
-  function toggleLive() {
-    if (liveMode) void stopLive();
-    else void startLive();
   }
 
   async function runStream(
@@ -712,11 +439,9 @@ export default function VoiceAgent() {
 
     if (liveMode && liveRef.current) {
       addEntry("user", message);
-      liveUserTextRef.current = message;
-      liveAssistantTextRef.current = "";
       setStatus("thinking");
       try {
-        liveRef.current.sendText(message);
+        sendLiveText(message);
       } catch (error) {
         fail(error);
       }
@@ -812,7 +537,7 @@ export default function VoiceAgent() {
 
   function stopSpeaking() {
     if (liveMode) {
-      liveRef.current?.interrupt();
+      interruptLive();
       return;
     }
     streamAbortRef.current?.abort();
@@ -824,7 +549,7 @@ export default function VoiceAgent() {
     setMuted((previous) => {
       const next = !previous;
       if (next) audio.stop();
-      liveRef.current?.setMuted(next);
+      setLiveMuted(next);
       return next;
     });
   }
@@ -835,79 +560,18 @@ export default function VoiceAgent() {
     if (!recordingRef.current) setStatus("idle");
   }
 
-  async function cancelAppointmentAction(code: string) {
-    setApptBusy(true);
-    try {
-      const response = await fetch("/api/appointments", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ session_id: sessionRef.current, action: "cancel", confirmation_code: code }),
-      });
-      if (handleUnauthorized(response)) return;
-      const data = (await response.json()) as WorkflowPayload & { detail?: { message?: string } };
-      if (!response.ok) throw new Error(data?.detail?.message ?? "Could not cancel appointment.");
-      setAppointments(data.appointments ?? []);
-      addEntry("agent", `Appointment ${code} cancelled.`);
-    } catch (error) {
-      fail(error);
-    } finally {
-      setApptBusy(false);
-    }
-  }
-
-  async function rescheduleAppointmentAction(code: string) {
-    if (!rescheduleAt) return;
-    setApptBusy(true);
-    try {
-      const startsAt = new Date(rescheduleAt).toISOString();
-      const response = await fetch("/api/appointments", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ session_id: sessionRef.current, action: "reschedule", confirmation_code: code, starts_at: startsAt }),
-      });
-      if (handleUnauthorized(response)) return;
-      const data = (await response.json()) as WorkflowPayload & { detail?: { message?: string } };
-      if (!response.ok) throw new Error(data?.detail?.message ?? "Could not reschedule appointment.");
-      setAppointments(data.appointments ?? []);
-      setRescheduleCode(null);
-      setRescheduleAt("");
-      addEntry("agent", `Appointment ${code} rescheduled.`);
-    } catch (error) {
-      fail(error);
-    } finally {
-      setApptBusy(false);
-    }
-  }
-
   async function resetConversation() {
-    const live = liveRef.current;
-    liveRef.current = null;
-    if (live) await live.stop();
+    await resetLiveState();
 
     streamAbortRef.current?.abort();
     audio.stop();
     flushNow();
-    setLiveMode(false);
-    liveUserEntryRef.current = null;
-    liveAgentEntryRef.current = null;
-    liveUserTextRef.current = "";
-    liveAssistantTextRef.current = "";
-    setEntries([]);
     setDraft("");
-    setWorkflow(null);
-    setAppointments([]);
-    setRescheduleCode(null);
-    setRescheduleAt("");
-    setShare(null);
+    resetWorkflow();
     setStatus("idle");
     setBusy(false);
 
-    const previous = sessionRef.current;
-    const next = createSessionId();
-    sessionRef.current = next;
-    hydratedRef.current = next;
-    activityRef.current = false;
-    setSessionId(next);
+    const { previous } = startFreshSession();
 
     try {
       await fetch("/api/reset", {
@@ -920,69 +584,6 @@ export default function VoiceAgent() {
       });
     } catch {
       // The new client-side session is still clean; the old one expires by TTL.
-    }
-  }
-
-  async function shareTranscript() {
-    setShareBusy(true);
-    try {
-      const response = await fetch("/api/workflow/summary", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...authHeaders(),
-        },
-        body: JSON.stringify({ session_id: sessionRef.current }),
-      });
-      if (!response.ok) {
-        handleUnauthorized(response);
-        throw await errorFromResponse(response);
-      }
-
-      const data = (await response.json()) as {
-        summary?: { headline?: string; action_items?: string[] };
-        share_url?: string;
-        share_token?: string;
-        share_expires_at?: string;
-      };
-      setShare({
-        headline: data.summary?.headline ?? "Session summary",
-        actionItems: data.summary?.action_items ?? [],
-        url: data.share_url ?? "",
-        token: data.share_token ?? "",
-        expiresAt: data.share_expires_at ?? "",
-      });
-    } catch (error) {
-      fail(error);
-    } finally {
-      setShareBusy(false);
-    }
-  }
-
-  async function revokeShareLink() {
-    if (!share?.token) return;
-    setShareBusy(true);
-    try {
-      const response = await fetch("/api/workflow/share/revoke", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...authHeaders(),
-        },
-        body: JSON.stringify({
-          session_id: sessionRef.current,
-          share_token: share.token,
-        }),
-      });
-      if (!response.ok) {
-        handleUnauthorized(response);
-        throw await errorFromResponse(response);
-      }
-      setShare(null);
-    } catch (error) {
-      fail(error);
-    } finally {
-      setShareBusy(false);
     }
   }
 
@@ -1017,12 +618,15 @@ export default function VoiceAgent() {
     );
   }
 
-  if (accessRequired && !accessCode) {
+  if (gated) {
     return (
       <AccessGate
         onSubmit={(code) => void handleAccessSubmit(code)}
         busy={accessBusy}
         error={accessError}
+        identityRequired={identityRequired}
+        accessRequired={accessRequired}
+        onIdentitySubmit={(apiKey, code) => void handleIdentitySubmit(apiKey, code)}
       />
     );
   }
@@ -1246,6 +850,7 @@ export default function VoiceAgent() {
                   <span className="hint">
                     Tap the mic to talk · Enter to send · Replies play
                     automatically
+                    {realtimeNotice ? ` · ${realtimeNotice}` : ""}
                   </span>
                   <button
                     type="button"
