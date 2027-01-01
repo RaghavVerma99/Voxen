@@ -9,6 +9,7 @@ import {
   releaseRealtimeSession,
   type RealtimeUsage,
 } from "@/lib/realtime-budget";
+import { stateBackend } from "@/lib/state";
 import { resolveSessionId } from "@/lib/validate";
 
 interface UsageBody {
@@ -28,6 +29,12 @@ export async function POST(request: NextRequest) {
     const body =
       (await readJson<UsageBody>(request, config.maxChatRequestBytes)) ?? {};
     const sessionId = resolveSessionId(body?.session_id);
+    const hadReservation = await stateBackend().read((document) =>
+      Boolean(
+        document.realtime[sessionId] &&
+          document.realtime[sessionId].sessions > 0,
+      ),
+    );
     let usage: RealtimeUsage;
     try {
       usage = await recordRealtimeUsage(
@@ -41,7 +48,7 @@ export async function POST(request: NextRequest) {
     } finally {
       // The browser reports usage once when the session ends. That ends the
       // reservation too, otherwise three successful sessions exhaust the cap.
-      await releaseRealtimeSession(sessionId);
+      if (hadReservation) await releaseRealtimeSession(sessionId);
     }
 
     return jsonOk(

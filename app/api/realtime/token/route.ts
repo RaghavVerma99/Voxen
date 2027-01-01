@@ -5,6 +5,7 @@ import { readJson } from "@/lib/body";
 import { config } from "@/lib/config";
 import { AppError } from "@/lib/errors";
 import {
+  clientAddress,
   consumeBudget,
   guardRequest,
   type GuardResult,
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
 
     await consumeBudget("realtime-token", limits.identity);
     budgetConsumed = true;
-    await startRealtimeSession(sessionId);
+    await startRealtimeSession(sessionId, clientAddress(request));
     sessionReserved = true;
 
     const response = await fetch(

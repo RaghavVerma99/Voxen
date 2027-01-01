@@ -9,7 +9,11 @@ import {
   activeToolSchemas,
   runTool,
 } from "@/lib/tools";
-import { hasValidRealtimeToolToken } from "@/lib/realtime-budget";
+import {
+  authorizeRealtimeToolCall,
+  storeRealtimeToolCall,
+} from "@/lib/realtime-budget";
+import { stateBackend } from "@/lib/state";
 import { requireSessionId } from "@/lib/validate";
 
 interface ToolBody {
@@ -65,14 +69,6 @@ export async function POST(request: NextRequest) {
         401,
       );
     }
-    if (!(await hasValidRealtimeToolToken(sessionId, realtimeToken))) {
-      throw new AppError(
-        "REALTIME_TOKEN_INVALID",
-        "The realtime token is invalid or has expired.",
-        401,
-      );
-    }
-
     const allowed = new Set(activeToolSchemas().map((tool) => tool.function.name));
     if (!allowed.has(name)) {
       throw new AppError("INVALID_BODY", `Unknown tool: ${name}`, 400);
@@ -90,12 +86,35 @@ export async function POST(request: NextRequest) {
       throw new AppError("PAYLOAD_TOO_LARGE", "Tool arguments are too large.", 413);
     }
 
-    const output = await runTool(name, argumentsJson, {
-      sessionId,
-      source: "realtime",
-    });
+    // Serialize per-session tool execution across workers so duplicate
+    // provider deliveries with the same call_id cannot run side effects twice.
+    const result = await stateBackend().withLock(
+      `realtime-tool:${sessionId}`,
+      async () => {
+        const authorization = await authorizeRealtimeToolCall(
+          sessionId,
+          realtimeToken,
+          callId,
+        );
+        if (authorization.cached !== null) {
+          return { output: authorization.cached, cached: true };
+        }
+        const output = await runTool(name, argumentsJson, {
+          sessionId,
+          source: "realtime",
+        });
+        await storeRealtimeToolCall(sessionId, callId, output);
+        return { output, cached: false };
+      },
+    );
     return jsonOk(
-      { session_id: sessionId, call_id: callId, name, output },
+      {
+        session_id: sessionId,
+        call_id: callId,
+        name,
+        output: result.output,
+        ...(result.cached ? { idempotent_replay: true } : {}),
+      },
       requestId,
       200,
       rateLimitHeaders(limits),
