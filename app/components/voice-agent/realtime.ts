@@ -23,6 +23,46 @@ export interface RealtimeTurnMetrics {
   toolCalls?: string[];
 }
 
+export interface RealtimeSupport {
+  supported: boolean;
+  reason?: string;
+}
+
+/**
+ * Browser capability matrix for the optional WebRTC transport. Unsupported
+ * browsers/contexts never see a broken Live button: the app stays on SSE.
+ */
+export function detectRealtimeSupport(): RealtimeSupport {
+  if (typeof window === "undefined") {
+    return { supported: false, reason: "Browser environment unavailable." };
+  }
+  if (typeof RTCPeerConnection === "undefined") {
+    return {
+      supported: false,
+      reason: "WebRTC is not supported in this browser; using standard voice mode.",
+    };
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return {
+      supported: false,
+      reason: "Microphone capture is unavailable; using standard voice mode.",
+    };
+  }
+  if (typeof RTCDataChannel === "undefined") {
+    return {
+      supported: false,
+      reason: "Realtime data channels are unavailable; using standard voice mode.",
+    };
+  }
+  if (window.isSecureContext === false && window.location.hostname !== "localhost") {
+    return {
+      supported: false,
+      reason: "Live voice needs HTTPS; using standard voice mode.",
+    };
+  }
+  return { supported: true };
+}
+
 export interface RealtimeSessionHandlers {
   onUserDelta?: (text: string) => void;
   onUserTranscript?: (text: string) => void;
@@ -77,11 +117,9 @@ export class RealtimeVoiceSession {
   constructor(private readonly handlers: RealtimeSessionHandlers) {}
 
   async start({ sessionId, accessCode }: StartOptions): Promise<void> {
-    if (
-      typeof RTCPeerConnection === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia
-    ) {
-      throw new Error("This browser does not support WebRTC voice sessions.");
+    const support = detectRealtimeSupport();
+    if (!support.supported) {
+      throw new Error(support.reason ?? "This browser does not support WebRTC voice sessions.");
     }
 
     this.sessionId = sessionId;
