@@ -94,6 +94,7 @@ function installBrowserGlobals(): void {
     }
   });
   vi.stubGlobal("MediaStream", class {});
+  vi.stubGlobal("RTCDataChannel", class {});
   vi.stubGlobal("navigator", {
     mediaDevices: {
       getUserMedia: async () => ({

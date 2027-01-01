@@ -8,7 +8,12 @@ import { POST as postTool } from "@/app/api/realtime/tool/route";
 import { POST as postTurn } from "@/app/api/realtime/turn/route";
 import { config } from "@/lib/config";
 import { reset } from "@/lib/conversation";
-import { mintRealtimeToolToken } from "@/lib/realtime-budget";
+import {
+  authorizeRealtimeToolCall,
+  mintRealtimeToolToken,
+  startRealtimeSession,
+  storeRealtimeToolCall,
+} from "@/lib/realtime-budget";
 import { resetTelemetry, telemetrySnapshot } from "@/lib/telemetry";
 import { getWorkflow } from "@/lib/workflow-store";
 
@@ -51,6 +56,7 @@ afterAll(async () => {
 describe("realtime tool route", () => {
   it("executes allowed tools against the server-owned session", async () => {
     const id = session();
+    await startRealtimeSession(id, "203.0.113.10");
     const toolToken = await mintRealtimeToolToken(id);
     const response = await postTool(
       request("/api/realtime/tool", {
@@ -79,6 +85,7 @@ describe("realtime tool route", () => {
 
   it("rejects unknown tools and disabled Realtime", async () => {
     const unknownSession = session();
+    await startRealtimeSession(unknownSession, "203.0.113.11");
     const unknownToken = await mintRealtimeToolToken(unknownSession);
     const unknown = await postTool(
       request("/api/realtime/tool", {
@@ -133,6 +140,115 @@ describe("realtime tool route", () => {
     expect(await bodyOf(wrong)).toMatchObject({
       detail: { error_code: "REALTIME_TOKEN_INVALID" },
     });
+  });
+});
+
+describe("realtime reservation and tool idempotency", () => {
+  it("rejects tool token minting without a live reservation", async () => {
+    const id = session();
+    await expect(mintRealtimeToolToken(id)).rejects.toMatchObject({
+      code: "REALTIME_TOKEN_INVALID",
+    });
+    const snapshot = await telemetrySnapshot();
+    expect(snapshot.counters["realtime.anomaly.tool_token_without_reservation"]).toBe(1);
+  });
+
+  it("enforces per-IP session reservations and released capacity", async () => {
+    const original = config.realtimeMaxSessionsPerIp;
+    config.realtimeMaxSessionsPerIp = 1;
+    try {
+      await resetTelemetry();
+      const first = session();
+      const second = session();
+      await startRealtimeSession(first, "198.51.100.7");
+      await expect(startRealtimeSession(second, "198.51.100.7")).rejects.toMatchObject({
+        code: "BUDGET_EXHAUSTED",
+        status: 429,
+      });
+      const snapshot = await telemetrySnapshot();
+      expect(snapshot.counters["realtime.anomaly.session_limit"]).toBe(1);
+
+      // Another network still has capacity.
+      await startRealtimeSession(second, "198.51.100.8");
+
+      // Releasing the first reservation restores capacity for its network.
+      const { releaseRealtimeSession } = await import("@/lib/realtime-budget");
+      await releaseRealtimeSession(first);
+      const third = session();
+      await startRealtimeSession(third, "198.51.100.7");
+    } finally {
+      config.realtimeMaxSessionsPerIp = original;
+    }
+  });
+
+  it("returns an idempotent replay through the tool route without rerunning side effects", async () => {
+    const id = session();
+    await startRealtimeSession(id, "203.0.113.13");
+    const token = await mintRealtimeToolToken(id);
+    const payload = {
+      session_id: id,
+      call_id: "call-route-idem",
+      realtime_token: token,
+      name: "handoff_to_human",
+      arguments: '{"reason":"route idempotency"}',
+    };
+    const first = await postTool(request("/api/realtime/tool", payload));
+    expect(first.status).toBe(200);
+    const firstBody = await bodyOf(first);
+    expect(firstBody.idempotent_replay).toBeUndefined();
+
+    const second = await postTool(request("/api/realtime/tool", payload));
+    expect(second.status).toBe(200);
+    const secondBody = await bodyOf(second);
+    expect(secondBody).toMatchObject({
+      call_id: "call-route-idem",
+      output: firstBody.output,
+      idempotent_replay: true,
+    });
+  });
+
+  it("rejects tool execution once the realtime budget is exhausted", async () => {
+    const id = session();
+    const originalAudio = config.realtimeMaxAudioSeconds;
+    config.realtimeMaxAudioSeconds = 5;
+    try {
+      await startRealtimeSession(id, "203.0.113.14");
+      const token = await mintRealtimeToolToken(id);
+      const { recordRealtimeUsage } = await import("@/lib/realtime-budget");
+      await recordRealtimeUsage(id, { audioSeconds: 5, outputTokens: 0 });
+      const blocked = await postTool(
+        request("/api/realtime/tool", {
+          session_id: id,
+          call_id: "call-budget",
+          realtime_token: token,
+          name: "handoff_to_human",
+          arguments: "{}",
+        }),
+      );
+      expect(blocked.status).toBe(429);
+      expect(await bodyOf(blocked)).toMatchObject({
+        detail: { error_code: "BUDGET_EXHAUSTED" },
+      });
+    } finally {
+      config.realtimeMaxAudioSeconds = originalAudio;
+    }
+  });
+
+  it("caches tool results by call_id so retries return the same output", async () => {
+    const id = session();
+    await startRealtimeSession(id, "203.0.113.12");
+    const token = await mintRealtimeToolToken(id);
+
+    const first = await authorizeRealtimeToolCall(id, token, "call-idem");
+    expect(first.cached).toBeNull();
+    await storeRealtimeToolCall(id, "call-idem", '{"ok":true,"cached":true}');
+    const second = await authorizeRealtimeToolCall(id, token, "call-idem");
+    expect(second.cached).toBe('{"ok":true,"cached":true}');
+
+    // Expired/wrong tokens are still rejected and release checks require a live reservation.
+    await expect(
+      authorizeRealtimeToolCall(id, "wrong-token", "call-idem"),
+    ).rejects.toMatchObject({ code: "REALTIME_TOKEN_INVALID" });
   });
 });
 
