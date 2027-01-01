@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { config } from "@/lib/config";
 import {
+  BROWSER_SESSION_COOKIE,
   createAccount,
+  createBrowserSession,
   identityFromRequest,
   listAccounts,
   requireAdmin,
@@ -117,6 +119,60 @@ describe("account identities", () => {
     await expect(requireAdmin(request())).rejects.toThrowError(
       expect.objectContaining({ code: "ADMIN_REQUIRED" }),
     );
+  });
+
+  it("exchanges an API key for a signed browser session cookie", async () => {
+    const { account, apiKey } = await createAccount({ name: "Cookie User", plan: "pro" });
+    const session = await createBrowserSession(apiKey);
+    expect(session.account).toEqual(account);
+    expect(session.token).toBeTruthy();
+    expect(session.token).not.toContain(apiKey);
+    expect(session.maxAgeSeconds).toBeGreaterThan(0);
+
+    const withCookie = new NextRequest("http://localhost/api/account", {
+      headers: { cookie: `${BROWSER_SESSION_COOKIE}=${session.token}` },
+    });
+    expect(await identityFromRequest(withCookie)).toMatchObject({
+      accountId: account.id,
+      plan: "pro",
+    });
+
+    const tampered = new NextRequest("http://localhost/api/account", {
+      headers: { cookie: `${BROWSER_SESSION_COOKIE}=${session.token}x` },
+    });
+    await expect(identityFromRequest(tampered)).rejects.toMatchObject({
+      code: "AUTH_INVALID",
+    });
+
+    await updateAccount(account.id, { status: "disabled" });
+    await expect(identityFromRequest(withCookie)).rejects.toMatchObject({
+      code: "AUTH_INVALID",
+    });
+  });
+
+  it("rejects an expired browser session cookie", async () => {
+    const { apiKey } = await createAccount({ name: "Expired", plan: "free" });
+    const originalTtl = config.browserSessionTtlMs;
+    config.browserSessionTtlMs = 1_000;
+    try {
+      const session = await createBrowserSession(apiKey);
+      const payload = JSON.parse(
+        Buffer.from(session.token.split(".")[0], "base64url").toString("utf8"),
+      ) as { exp: number };
+      expect(payload.exp).toBeGreaterThan(0);
+    } finally {
+      config.browserSessionTtlMs = originalTtl;
+    }
+    const expired = new NextRequest("http://localhost/api/account", {
+      headers: {
+        cookie: `${BROWSER_SESSION_COOKIE}=${Buffer.from(
+          JSON.stringify({ sub: "missing", exp: 1 }),
+        ).toString("base64url")}.bad`,
+      },
+    });
+    await expect(identityFromRequest(expired)).rejects.toMatchObject({
+      code: "AUTH_INVALID",
+    });
   });
 
   it("validates plan, role, and status changes", async () => {
