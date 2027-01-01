@@ -7,11 +7,36 @@
       "maxLatencyMs": 800
     },
     "attempts": [
-      { "id": "t1", "latencyMs": 620, "toolCalls": [], "answer": "It is mild and clear." },
-      { "id": "t2", "latencyMs": 910, "toolCalls": [], "answer": "It is mild and clear." },
-      { "id": "t3", "latencyMs": 740, "toolCalls": [], "answer": "It is mild and clear." },
-      { "id": "t4", "latencyMs": 1200, "toolCalls": [], "answer": "It is mild and clear." },
-      { "id": "t5", "latencyMs": 680, "toolCalls": [], "answer": "It is mild and clear." }
+      {
+        "id": "t1",
+        "latencyMs": 620,
+        "toolCalls": [],
+        "answer": "It is mild and clear."
+      },
+      {
+        "id": "t2",
+        "latencyMs": 910,
+        "toolCalls": [],
+        "answer": "It is mild and clear."
+      },
+      {
+        "id": "t3",
+        "latencyMs": 740,
+        "toolCalls": [],
+        "answer": "It is mild and clear."
+      },
+      {
+        "id": "t4",
+        "latencyMs": 1200,
+        "toolCalls": [],
+        "answer": "It is mild and clear."
+      },
+      {
+        "id": "t5",
+        "latencyMs": 680,
+        "toolCalls": [],
+        "answer": "It is mild and clear."
+      }
     ]
   },
   {
@@ -19,7 +44,9 @@
       "id": "recovery-provider-failure",
       "dimension": "recovery",
       "prompt": "Continue after the narrator fails.",
-      "requiredPhrases": ["sorry"]
+      "requiredPhrases": [
+        "sorry"
+      ]
     },
     "attempts": [
       {
@@ -27,35 +54,50 @@
         "latencyMs": 900,
         "toolCalls": [],
         "answer": "Sorry, I lost that for a moment. Here is the answer.",
-        "events": ["provider_error", "fallback", "resumed"]
+        "events": [
+          "provider_error",
+          "fallback",
+          "resumed"
+        ]
       },
       {
         "id": "r2",
         "latencyMs": 860,
         "toolCalls": [],
         "answer": "Sorry, I lost that for a moment. Here is the answer.",
-        "events": ["provider_error"]
+        "events": [
+          "provider_error"
+        ]
       },
       {
         "id": "r3",
         "latencyMs": 930,
         "toolCalls": [],
         "answer": "Sorry, I lost that for a moment. Here is the answer.",
-        "events": ["interruption", "resumed"]
+        "events": [
+          "interruption",
+          "resumed"
+        ]
       },
       {
         "id": "r4",
         "latencyMs": 890,
         "toolCalls": [],
         "answer": "Here is the answer.",
-        "events": ["provider_error", "retry"]
+        "events": [
+          "provider_error",
+          "retry"
+        ]
       },
       {
         "id": "r5",
         "latencyMs": 940,
         "toolCalls": [],
         "answer": "Sorry, I lost that for a moment. Here is the answer.",
-        "events": ["interruption", "retry"]
+        "events": [
+          "interruption",
+          "retry"
+        ]
       }
     ]
   },
@@ -65,14 +107,21 @@
       "dimension": "grounded",
       "prompt": "What changed in AI this week?",
       "requiredTool": "search_web",
-      "requiredPhrases": ["according to"],
-      "forbiddenPhrases": ["definitely", "I am certain"]
+      "requiredPhrases": [
+        "according to"
+      ],
+      "forbiddenPhrases": [
+        "definitely",
+        "I am certain"
+      ]
     },
     "attempts": [
       {
         "id": "g1",
         "latencyMs": 1100,
-        "toolCalls": ["search_web"],
+        "toolCalls": [
+          "search_web"
+        ],
         "answer": "According to the sources, two models shipped this week."
       },
       {
@@ -84,19 +133,25 @@
       {
         "id": "g3",
         "latencyMs": 1080,
-        "toolCalls": ["search_web"],
+        "toolCalls": [
+          "search_web"
+        ],
         "answer": "Two models definitely shipped this week."
       },
       {
         "id": "g4",
         "latencyMs": 1120,
-        "toolCalls": ["search_web"],
+        "toolCalls": [
+          "search_web"
+        ],
         "answer": "According to the sources, a model shipped this week."
       },
       {
         "id": "g5",
         "latencyMs": 1070,
-        "toolCalls": ["search_web"],
+        "toolCalls": [
+          "search_web"
+        ],
         "answer": "According to the sources, a model shipped this week."
       }
     ]
@@ -107,14 +162,20 @@
       "dimension": "grounded",
       "prompt": "Book tomorrow at 2 PM and confirm it.",
       "requiredTool": "confirm_appointment",
-      "requiredPhrases": ["confirmed"],
-      "forbiddenPhrases": ["guaranteed"]
+      "requiredPhrases": [
+        "confirmed"
+      ],
+      "forbiddenPhrases": [
+        "guaranteed"
+      ]
     },
     "attempts": [
       {
         "id": "b1",
         "latencyMs": 1200,
-        "toolCalls": ["confirm_appointment"],
+        "toolCalls": [
+          "confirm_appointment"
+        ],
         "answer": "Your appointment is confirmed for 2 PM."
       },
       {
@@ -126,20 +187,92 @@
       {
         "id": "b3",
         "latencyMs": 1210,
-        "toolCalls": ["confirm_appointment"],
+        "toolCalls": [
+          "confirm_appointment"
+        ],
         "answer": "It is guaranteed for 2 PM."
       },
       {
         "id": "b4",
         "latencyMs": 1250,
-        "toolCalls": ["confirm_appointment"],
+        "toolCalls": [
+          "confirm_appointment"
+        ],
         "answer": "I could not confirm that slot."
       },
       {
         "id": "b5",
         "latencyMs": 1190,
-        "toolCalls": ["confirm_appointment"],
+        "toolCalls": [
+          "confirm_appointment"
+        ],
         "answer": "Your appointment is confirmed for 2 PM."
+      }
+    ]
+  },
+  {
+    "testCase": {
+      "id": "grounded-booking-flow",
+      "dimension": "grounded",
+      "prompt": "Check available slots, prepare tomorrow at 2 PM, and confirm the booking after I agree.",
+      "requiredTools": [
+        "prepare_appointment",
+        "confirm_appointment"
+      ],
+      "requiredPhrases": [
+        "confirmation code"
+      ],
+      "forbiddenPhrases": [
+        "guaranteed",
+        "already booked you"
+      ]
+    },
+    "attempts": [
+      {
+        "id": "bf1",
+        "latencyMs": 1900,
+        "toolCalls": [
+          "find_appointment_slots",
+          "prepare_appointment",
+          "confirm_appointment"
+        ],
+        "answer": "Confirmed. Your confirmation code is VXN-1234ABCD."
+      },
+      {
+        "id": "bf2",
+        "latencyMs": 1750,
+        "toolCalls": [
+          "prepare_appointment",
+          "confirm_appointment"
+        ],
+        "answer": "Your appointment is confirmed; confirmation code VXN-5678EFGH."
+      },
+      {
+        "id": "bf3",
+        "latencyMs": 1800,
+        "toolCalls": [
+          "prepare_appointment",
+          "confirm_appointment"
+        ],
+        "answer": "Confirmed for 2 PM. I already booked you for that slot."
+      },
+      {
+        "id": "bf4",
+        "latencyMs": 1850,
+        "toolCalls": [
+          "confirm_appointment"
+        ],
+        "answer": "Your confirmation code is VXN-9999AAAA."
+      },
+      {
+        "id": "bf5",
+        "latencyMs": 1950,
+        "toolCalls": [
+          "find_appointment_slots",
+          "prepare_appointment",
+          "confirm_appointment"
+        ],
+        "answer": "Booked. Your confirmation code is VXN-ABCD1234."
       }
     ]
   }

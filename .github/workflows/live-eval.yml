@@ -1,0 +1,58 @@
+name: Scheduled live eval traces
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-traces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      LIVE_EVAL_ATTEMPTS: "3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Record and score labeled live traces
+        if: ${{ env.OPENAI_API_KEY != '' }}
+        env:
+          EVAL_TRACE_ENABLED: "true"
+          EVAL_TRACE_PATH: .data/eval-traces.jsonl
+          VOXEN_BASE_URL: http://localhost:3000
+        run: |
+          npm run build
+          npm run start > /tmp/voxen-live-eval.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -sf http://localhost:3000/api/health > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          npm run eval:live:record
+          npm run eval:live:gate
+          cp .data/eval-traces.jsonl live-eval-traces.jsonl
+
+      - name: Note skipped run when the provider key is not configured
+        if: ${{ env.OPENAI_API_KEY == '' }}
+        run: echo "OPENAI_API_KEY secret is not configured; scheduled live traces were skipped."
+
+      - name: Upload labeled live traces
+        if: ${{ env.OPENAI_API_KEY != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-eval-traces
+          path: live-eval-traces.jsonl
+          if-no-files-found: ignore

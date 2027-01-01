@@ -1,5 +1,5 @@
 {
-  "passAt1": 0.5499999999999999,
+  "passAt1": 0.56,
   "passAt5": 1,
   "byDimension": {
     "timing": {
@@ -11,7 +11,7 @@
       "passAt5": 1
     },
     "grounded": {
-      "passAt1": 0.5,
+      "passAt1": 0.533333,
       "passAt5": 1
     }
   }

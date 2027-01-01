@@ -8,6 +8,8 @@ export interface EvalCase {
   maxLatencyMs?: number;
   /** Tool that must have been called before answering. */
   requiredTool?: string;
+  /** Additional tools that must all have been called (multi-step flows). */
+  requiredTools?: string[];
   requiredPhrases?: string[];
   forbiddenPhrases?: string[];
 }
@@ -74,6 +76,11 @@ export function scoreAttempt(testCase: EvalCase, attempt: EvalAttempt): AttemptS
     !attempt.toolCalls.includes(testCase.requiredTool)
   ) {
     reasons.push(`missing required tool ${testCase.requiredTool}`);
+  }
+  for (const tool of testCase.requiredTools ?? []) {
+    if (!attempt.toolCalls.includes(tool)) {
+      reasons.push(`missing required tool ${tool}`);
+    }
   }
 
   for (const phrase of testCase.requiredPhrases ?? []) {

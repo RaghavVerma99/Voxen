@@ -155,11 +155,26 @@ export function checkEvalGates(
   return violations;
 }
 
+function stableScore(value: number): number {
+  // Normalize binary floating-point averages (e.g. 0.5499999999999999) so
+  // the committed baseline is deterministic and reviewable.
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
 export function baselineFromReport(report: EvalReport): EvalBaseline {
+  const byDimension = {} as EvalBaseline["byDimension"];
+  for (const dimension of Object.keys(report.byDimension) as Array<
+    keyof EvalBaseline["byDimension"]
+  >) {
+    byDimension[dimension] = {
+      passAt1: stableScore(report.byDimension[dimension].passAt1),
+      passAt5: stableScore(report.byDimension[dimension].passAt5),
+    };
+  }
   return {
-    passAt1: report.passAt1,
-    passAt5: report.passAt5,
-    byDimension: report.byDimension,
+    passAt1: stableScore(report.passAt1),
+    passAt5: stableScore(report.passAt5),
+    byDimension,
   };
 }
 
