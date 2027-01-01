@@ -1,6 +1,6 @@
 {
   "name": "voxen",
-  "version": "1.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Voxen — a browser-based AI voice agent with web search and spoken answers.",
@@ -25,16 +25,17 @@
     "eval:gate": "node --experimental-strip-types scripts/evals.mts --gate",
     "eval:live": "node --experimental-strip-types scripts/evals.mts --traces .data/eval-traces.jsonl",
     "eval:baseline": "node --experimental-strip-types scripts/evals.mts --write-baseline evals/baseline.json",
-    "audit": "npm audit --omit=dev --audit-level=high"
+    "audit": "npm audit --omit=dev --audit-level=high",
+    "eval:live:record": "node --experimental-strip-types scripts/live-eval.mts",
+    "eval:live:gate": "node --experimental-strip-types scripts/evals.mts --traces .data/eval-traces.jsonl --gate --no-baseline"
   },
   "dependencies": {
-    "cheerio": "^1.2.0",
     "next": "^16.4.6",
     "openai": "^7.57.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "redis": "^6.4.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -1,4 +1,3 @@
-import { load } from "cheerio";
 import { config } from "./config";
 import { errorMessage, logWarning } from "./logger";
 import {
@@ -118,6 +117,101 @@ function decodeBounce(href: string): string | null {
   }
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+function decodeEntities(value: string): string {
+  return value.replace(
+    /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
+    (match, entity: string) => {
+      if (entity[0] === "#") {
+        const hex = entity[1]?.toLowerCase() === "x";
+        const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+        if (Number.isInteger(code) && code > 0 && code <= 0x10ffff) {
+          try {
+            return String.fromCodePoint(code);
+          } catch {
+            return match;
+          }
+        }
+        return match;
+      }
+      return HTML_ENTITIES[entity.toLowerCase()] ?? match;
+    },
+  );
+}
+
+function stripHtml(value: string): string {
+  return decodeEntities(value.replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function readAttribute(attributes: string, name: string): string {
+  const pattern = new RegExp(
+    `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+    "i",
+  );
+  const match = pattern.exec(attributes);
+  if (!match) return "";
+  return decodeEntities(match[1] ?? match[2] ?? match[3] ?? "");
+}
+
+function hasClass(attributes: string, className: string): boolean {
+  return readAttribute(attributes, "class")
+    .split(/\s+/)
+    .includes(className);
+}
+
+/**
+ * Minimal extractor for DuckDuckGo Lite's table layout. It parses only the
+ * attributes/cells needed for result title, URL, and adjacent snippet, which
+ * keeps untrusted HTML off a general-purpose DOM parser.
+ */
+function parseDuckDuckGoResults(html: string): SearchResult[] {
+  const rows = html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
+  const results: SearchResult[] = [];
+  let pending: SearchResult | null = null;
+
+  for (const rowMatch of rows) {
+    const row = rowMatch[1] ?? "";
+    let foundInRow = false;
+    for (const anchorMatch of row.matchAll(
+      /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
+    )) {
+      const attributes = anchorMatch[1] ?? "";
+      const rel = readAttribute(attributes, "rel").split(/\s+/);
+      if (!rel.includes("nofollow")) continue;
+      const target = decodeBounce(readAttribute(attributes, "href"));
+      if (!target) continue;
+      const title = stripHtml(anchorMatch[2] ?? "");
+      if (!title) continue;
+      const result: SearchResult = { title, url: target, body: "" };
+      results.push(result);
+      pending = result;
+      foundInRow = true;
+    }
+
+    if (!foundInRow && pending) {
+      for (const cellMatch of row.matchAll(
+        /<td\b([^>]*)>([\s\S]*?)<\/td>/gi,
+      )) {
+        if (!hasClass(cellMatch[1] ?? "", "result-snippet")) continue;
+        pending.body = truncate(stripHtml(cellMatch[2] ?? ""));
+        pending = null;
+        break;
+      }
+    }
+  }
+  return results;
+}
+
 async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
   const url = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
   const response = await fetch(url, {
@@ -132,28 +226,7 @@ async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
     throw new Error(`duckduckgo HTTP ${response.status}`);
   }
 
-  const $ = load(await response.text());
-  const results: SearchResult[] = [];
-
-  $('a[rel="nofollow"]').each((_, element) => {
-    const href = $(element).attr("href") ?? "";
-    const target = decodeBounce(href);
-    if (!target) return;
-
-    const title = $(element).text().trim();
-    if (!title) return;
-
-    const body = $(element)
-      .closest("tr")
-      .next("tr")
-      .find("td.result-snippet")
-      .text()
-      .trim();
-
-    results.push({ title, url: target, body: truncate(body) });
-  });
-
-  return results;
+  return parseDuckDuckGoResults(await response.text());
 }
 
 export async function searchWeb(query: string): Promise<string> {
