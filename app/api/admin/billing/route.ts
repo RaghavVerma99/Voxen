@@ -1,10 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 
-import { billingReport } from "@/lib/billing";
+import { AppError } from "@/lib/errors";
+import {
+  billingPeriodFor,
+  billingReport,
+  isBillingPeriod,
+} from "@/lib/billing";
 import { guardRequest, rateLimitHeaders } from "@/lib/guard";
 import { jsonOk, toErrorResponse } from "@/lib/http";
 import { requireAdmin } from "@/lib/identity";
+import {
+  listInvoices,
+  listSubscriptions,
+  rateCard,
+  reconcileBilling,
+} from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 
@@ -13,9 +24,23 @@ export async function GET(request: NextRequest) {
   try {
     const limits = await guardRequest(request, "admin-billing");
     await requireAdmin(request);
-    const lines = await billingReport();
+    const periodParam = request.nextUrl.searchParams.get("period");
+    const period = periodParam ?? billingPeriodFor();
+    if (!isBillingPeriod(period)) {
+      throw new AppError(
+        "INVALID_BODY",
+        "Billing period must be a UTC month in YYYY-MM format.",
+        400,
+      );
+    }
+    const lines = await billingReport(period);
     return jsonOk(
       {
+        period,
+        rate: rateCard(),
+        reconciliation: await reconcileBilling(period),
+        invoices: await listInvoices({ period }),
+        subscriptions: await listSubscriptions(),
         lines,
         totals: lines.reduce(
           (total, line) => ({

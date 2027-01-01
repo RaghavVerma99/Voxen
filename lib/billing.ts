@@ -3,7 +3,6 @@ import { AppError } from "./errors";
 import type { IdentityContext } from "./identity";
 import { stateBackend, type StateDocument, type StoredUsage } from "./state";
 
-/** Illustrative micro-dollar rates; replace with real provider cost tables. */
 export interface Plan {
   dailyRequests: number;
   monthlyBaseMicros: number;
@@ -12,29 +11,117 @@ export interface Plan {
   outputTokenMicros: number;
 }
 
-export const PLANS = {
-  free: {
-    dailyRequests: 50,
-    monthlyBaseMicros: 0,
-    requestMicros: 0,
-    audioSecondMicros: 0,
-    outputTokenMicros: 0,
+export interface RateSource {
+  provider: string;
+  model: string;
+  metric: string;
+  unit: string;
+  costMicros: number;
+  url: string;
+  retrievedAt: string;
+}
+
+export const RATE_VERSION = "2027-01-01";
+export const RATE_CURRENCY = "USD";
+export const RATE_ROUNDING_POLICY =
+  "All amounts are integer micro-USD (1 USD = 1,000,000 micros). Realtime metering rounds each write to the nearest micro-USD (half-up for positive values). Billing reports aggregate usage units per account and billing period, then round the combined realtime component once per invoice line; request charges are exact integer multiples.";
+
+/**
+ * Versioned rate card anchored to published provider list prices. Retail plan
+ * rates are flat blended overages that include margin; update this table (with
+ * a new version and retrieved date) whenever provider list prices change.
+ */
+export const RATE_TABLE = {
+  version: RATE_VERSION,
+  currency: RATE_CURRENCY,
+  rounding: RATE_ROUNDING_POLICY,
+  sources: [
+    {
+      provider: "OpenAI",
+      model: "gpt-6-luna",
+      metric: "input tokens",
+      unit: "per 1M tokens",
+      costMicros: 100_000,
+      url: "https://developers.openai.com/api/docs/pricing",
+      retrievedAt: RATE_VERSION,
+    },
+    {
+      provider: "OpenAI",
+      model: "gpt-6-luna",
+      metric: "output tokens",
+      unit: "per 1M tokens",
+      costMicros: 500_000,
+      url: "https://developers.openai.com/api/docs/pricing",
+      retrievedAt: RATE_VERSION,
+    },
+    {
+      provider: "OpenAI",
+      model: "gpt-transcribe",
+      metric: "audio transcription",
+      unit: "per minute",
+      costMicros: 4_500,
+      url: "https://developers.openai.com/api/docs/pricing",
+      retrievedAt: RATE_VERSION,
+    },
+    {
+      provider: "OpenAI",
+      model: "gpt-realtime-2.1-mini",
+      metric: "audio input tokens",
+      unit: "per 1M tokens",
+      costMicros: 10_000_000,
+      url: "https://developers.openai.com/api/docs/pricing",
+      retrievedAt: RATE_VERSION,
+    },
+    {
+      provider: "OpenAI",
+      model: "gpt-realtime-2.1-mini",
+      metric: "audio output tokens",
+      unit: "per 1M tokens",
+      costMicros: 20_000_000,
+      url: "https://developers.openai.com/api/docs/pricing",
+      retrievedAt: RATE_VERSION,
+    },
+  ] satisfies RateSource[],
+  providerCosts: {
+    llmInputMicrosPerMillionTokens: 100_000,
+    llmOutputMicrosPerMillionTokens: 500_000,
+    sttMicrosPerMinute: 4_500,
+    realtimeAudioInputMicrosPerMillionTokens: 10_000_000,
+    realtimeAudioOutputMicrosPerMillionTokens: 20_000_000,
   },
-  pro: {
-    dailyRequests: 1_000,
-    monthlyBaseMicros: 2_900_000,
-    requestMicros: 2_000,
-    audioSecondMicros: 400,
-    outputTokenMicros: 20,
+  retailPlans: {
+    free: {
+      dailyRequests: 50,
+      monthlyBaseMicros: 0,
+      requestMicros: 0,
+      audioSecondMicros: 0,
+      outputTokenMicros: 0,
+    },
+    pro: {
+      dailyRequests: 1_000,
+      monthlyBaseMicros: 2_900_000,
+      requestMicros: 2_000,
+      audioSecondMicros: 400,
+      outputTokenMicros: 20,
+    },
+    enterprise: {
+      dailyRequests: 20_000,
+      monthlyBaseMicros: 9_900_000,
+      requestMicros: 800,
+      audioSecondMicros: 150,
+      outputTokenMicros: 8,
+    },
   },
-  enterprise: {
-    dailyRequests: 20_000,
-    monthlyBaseMicros: 9_900_000,
-    requestMicros: 800,
-    audioSecondMicros: 150,
-    outputTokenMicros: 8,
-  },
-} as const satisfies Record<string, Plan>;
+} as const satisfies {
+  version: string;
+  currency: string;
+  rounding: string;
+  sources: readonly RateSource[];
+  providerCosts: Record<string, number>;
+  retailPlans: Record<string, Plan>;
+};
+
+export const PLANS = RATE_TABLE.retailPlans satisfies Record<string, Plan>;
 
 export type PlanName = keyof typeof PLANS;
 
@@ -44,6 +131,17 @@ export function isPlanName(value: unknown): value is PlanName {
 
 export function utcDate(now = new Date()): string {
   return now.toISOString().slice(0, 10);
+}
+
+export const BILLING_PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** Validates a UTC billing period string (YYYY-MM). */
+export function isBillingPeriod(value: unknown): value is string {
+  return typeof value === "string" && BILLING_PERIOD_PATTERN.test(value);
+}
+
+export function billingPeriodFor(now = new Date()): string {
+  return utcDate(now).slice(0, 7);
 }
 
 function usageKey(accountId: string, date: string): string {
@@ -247,6 +345,7 @@ export interface BillingLine {
   requests: number;
   audioSeconds: number;
   outputTokens: number;
+  rateVersion: string;
 }
 
 function monthOf(date: string): string {
@@ -258,7 +357,16 @@ function monthOf(date: string): string {
  * (YYYY-MM, UTC). The monthly base is applied once per account for the period;
  * usage rows from other periods are excluded so totals are not understated.
  */
-export async function billingReport(period = monthOf(utcDate())): Promise<BillingLine[]> {
+export async function billingReport(
+  period = billingPeriodFor(),
+): Promise<BillingLine[]> {
+  if (!isBillingPeriod(period)) {
+    throw new AppError(
+      "INVALID_BODY",
+      "Billing period must be a UTC month in YYYY-MM format.",
+      400,
+    );
+  }
   return stateBackend().read((document) => {
     const accounts = Object.values(document.accounts);
     const byAccount = new Map<string, BillingLine>();
@@ -277,6 +385,7 @@ export async function billingReport(period = monthOf(utcDate())): Promise<Billin
           requests: 0,
           audioSeconds: 0,
           outputTokens: 0,
+          rateVersion: RATE_VERSION,
         };
         byAccount.set(accountId, line);
       }
@@ -292,20 +401,21 @@ export async function billingReport(period = monthOf(utcDate())): Promise<Billin
       if (!account) continue;
       const plan = PLANS[account.plan];
       const line = lineFor(account.id, account.plan);
-      const requestMicros = usage.requests * plan.requestMicros;
-      const realtimeMicros = Math.round(
-        usage.audioSeconds * plan.audioSecondMicros +
-          usage.outputTokens * plan.outputTokenMicros,
-      );
       line.requests += usage.requests;
       line.audioSeconds += usage.audioSeconds;
       line.outputTokens += usage.outputTokens;
-      line.requestMicros += requestMicros;
-      line.usageMicros += realtimeMicros;
+      line.requestMicros += usage.requests * plan.requestMicros;
     }
 
     const result = [...byAccount.values()];
     for (const line of result) {
+      const plan = PLANS[line.plan];
+      // Round the aggregated realtime component once per invoice line, exactly
+      // as documented in RATE_ROUNDING_POLICY.
+      line.usageMicros = Math.round(
+        line.audioSeconds * plan.audioSecondMicros +
+          line.outputTokens * plan.outputTokenMicros,
+      );
       line.totalMicros = line.baseMicros + line.requestMicros + line.usageMicros;
     }
     return result;
