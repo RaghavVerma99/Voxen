@@ -86,7 +86,7 @@ const accessCode = (process.env.ACCESS_CODE ?? "").trim();
 
 export const config = {
   appName: "Voxen",
-  appVersion: process.env.APP_VERSION ?? "1.1.0",
+  appVersion: process.env.APP_VERSION ?? "2.2.0",
   nodeEnv,
   isProduction: nodeEnv === "production",
 
@@ -179,6 +179,10 @@ export const config = {
     10 * 60 * 1000,
   ),
   shareTtlMs: toNumber(process.env.SHARE_TTL_MS, 24 * 60 * 60 * 1000),
+  reminderLeadMs: toNumber(process.env.REMINDER_LEAD_MS, 24 * 60 * 60 * 1000),
+  reminderLeaseMs: toNumber(process.env.REMINDER_LEASE_MS, 5 * 60 * 1000),
+  reminderWebhookUrl: (process.env.REMINDER_WEBHOOK_URL ?? "").trim(),
+  reminderWebhookSecret: process.env.REMINDER_WEBHOOK_SECRET ?? "",
   businessName: process.env.BUSINESS_NAME ?? "Voxen Demo Business",
   businessTimezone: process.env.BUSINESS_TIMEZONE ?? "UTC",
   businessServices: (process.env.BUSINESS_SERVICES ?? "consultation,demo,support")
@@ -195,6 +199,7 @@ export const config = {
     process.env.REALTIME_INSTRUCTIONS ??
     "You are Voxen, a concise voice assistant. Keep replies short and spoken naturally. If asked to schedule, confirm the time before booking.",
   realtimeMaxSessions: toNumber(process.env.REALTIME_MAX_SESSIONS, 3),
+  realtimeMaxSessionsPerIp: toNumber(process.env.REALTIME_MAX_SESSIONS_PER_IP, 10),
   realtimeMaxAudioSeconds: toNumber(process.env.REALTIME_MAX_AUDIO_SECONDS, 180),
   realtimeMaxOutputTokens: toNumber(process.env.REALTIME_MAX_OUTPUT_TOKENS, 4_000),
   realtimeToolTokenTtlMs: toNumber(
@@ -207,8 +212,35 @@ export const config = {
   identitySecret: process.env.IDENTITY_SECRET ?? "",
   minIdentitySecretLength: toNumber(process.env.MIN_IDENTITY_SECRET_LENGTH, 16),
   identityRequired: process.env.IDENTITY_REQUIRED === "true",
+  browserSessionTtlMs: toNumber(
+    process.env.BROWSER_SESSION_TTL_MS,
+    12 * 60 * 60 * 1000,
+  ),
   adminApiKey: (process.env.ADMIN_API_KEY ?? "").trim(),
   minAdminKeyLength: toNumber(process.env.MIN_ADMIN_KEY_LENGTH, 16),
+
+  // Payments (Stripe REST API; optional — checkout returns 503 until configured).
+  stripeSecretKey: (process.env.STRIPE_SECRET_KEY ?? "").trim(),
+  stripeWebhookSecret: (process.env.STRIPE_WEBHOOK_SECRET ?? "").trim(),
+  stripePricePro: (process.env.STRIPE_PRICE_PRO ?? "").trim(),
+  stripePriceEnterprise: (process.env.STRIPE_PRICE_ENTERPRISE ?? "").trim(),
+  billingSuccessUrl:
+    process.env.BILLING_SUCCESS_URL ?? "http://localhost:3000/?billing=success",
+  billingCancelUrl:
+    process.env.BILLING_CANCEL_URL ?? "http://localhost:3000/?billing=cancelled",
+
+  // OpenTelemetry OTLP/HTTP JSON export and operational alerting.
+  otelExporterEndpoint: (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "").trim(),
+  otelServiceName: process.env.OTEL_SERVICE_NAME ?? "voxen",
+  otelExporterTimeoutMs: toNumber(
+    process.env.OTEL_EXPORTER_OTLP_TIMEOUT_MS,
+    5_000,
+  ),
+  alertWebhookUrl: (process.env.ALERT_WEBHOOK_URL ?? "").trim(),
+  alertErrorRateThreshold: toNumber(process.env.ALERT_ERROR_RATE, 0.05),
+  alertP95Ms: toNumber(process.env.ALERT_P95_MS, 1_500),
+  alertMinTurns: toNumber(process.env.ALERT_MIN_TURNS, 20),
+  alertWebhookTimeoutMs: toNumber(process.env.ALERT_WEBHOOK_TIMEOUT_MS, 5_000),
 
   // Shared access code. Production refuses paid traffic unless this is a
   // long enough secret, so a misconfigured deploy cannot expose the API.
@@ -329,11 +361,64 @@ export function configErrors(): string[] {
   check("APPOINTMENT_MINUTES", config.appointmentMinutes, { integer: true, min: 5, max: 240 });
   check("CONFIRMATION_TTL_MS", config.confirmationTtlMs, { min: 1, max: 86_400_000 });
   check("SHARE_TTL_MS", config.shareTtlMs, { min: 1, max: 90_000_000 });
+  check("REMINDER_LEAD_MS", config.reminderLeadMs, { integer: true, min: 0, max: 90 * 24 * 60 * 60 * 1000 });
+  check("REMINDER_LEASE_MS", config.reminderLeaseMs, { integer: true, min: 1_000, max: 3_600_000 });
+  if (config.reminderWebhookUrl) {
+    try {
+      const url = new URL(config.reminderWebhookUrl);
+      if (url.protocol !== "https:" && url.protocol !== "http:") {
+        errors.push("REMINDER_WEBHOOK_URL must be an http(s) URL.");
+      }
+    } catch {
+      errors.push("REMINDER_WEBHOOK_URL must be a valid URL.");
+    }
+    if (config.reminderWebhookSecret.trim().length < 16) {
+      errors.push("REMINDER_WEBHOOK_SECRET must be at least 16 characters when REMINDER_WEBHOOK_URL is set.");
+    }
+  }
   check("REALTIME_MAX_SESSIONS", config.realtimeMaxSessions, { integer: true, min: 0, max: 1_000 });
+  check("REALTIME_MAX_SESSIONS_PER_IP", config.realtimeMaxSessionsPerIp, { integer: true, min: 0, max: 10_000 });
   check("REALTIME_MAX_AUDIO_SECONDS", config.realtimeMaxAudioSeconds, { min: 1, max: 7_200 });
   check("REALTIME_MAX_OUTPUT_TOKENS", config.realtimeMaxOutputTokens, { integer: true, min: 1, max: 100_000 });
   check("REALTIME_TOOL_TOKEN_TTL_MS", config.realtimeToolTokenTtlMs, { min: 1_000, max: 86_400_000 });
   check("MIN_SESSION_ID_LENGTH", config.minSessionIdLength, { integer: true, min: 16, max: 128 });
+  check("BROWSER_SESSION_TTL_MS", config.browserSessionTtlMs, { min: 60_000, max: 30 * 24 * 60 * 60 * 1000 });
+  for (const [name, value] of [
+    ["BILLING_SUCCESS_URL", config.billingSuccessUrl],
+    ["BILLING_CANCEL_URL", config.billingCancelUrl],
+    ["OTEL_EXPORTER_OTLP_ENDPOINT", config.otelExporterEndpoint],
+    ["ALERT_WEBHOOK_URL", config.alertWebhookUrl],
+  ] as const) {
+    if (!value) continue;
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        errors.push(`${name} must be an http(s) URL.`);
+      }
+    } catch {
+      errors.push(`${name} must be a valid URL.`);
+    }
+  }
+  const stripeConfigured = Boolean(config.stripeSecretKey);
+  if (stripeConfigured) {
+    if (!config.stripeWebhookSecret) {
+      errors.push("STRIPE_WEBHOOK_SECRET is required when STRIPE_SECRET_KEY is set.");
+    }
+    if (!config.stripePricePro) {
+      errors.push("STRIPE_PRICE_PRO is required when STRIPE_SECRET_KEY is set.");
+    }
+    if (!config.stripePriceEnterprise) {
+      errors.push("STRIPE_PRICE_ENTERPRISE is required when STRIPE_SECRET_KEY is set.");
+    }
+  }
+  if (config.stripeWebhookSecret && !config.stripeSecretKey) {
+    errors.push("STRIPE_SECRET_KEY is required when STRIPE_WEBHOOK_SECRET is set.");
+  }
+  check("OTEL_EXPORTER_OTLP_TIMEOUT_MS", config.otelExporterTimeoutMs, { min: 100, max: 60_000 });
+  check("ALERT_ERROR_RATE", config.alertErrorRateThreshold, { min: 0, max: 1 });
+  check("ALERT_P95_MS", config.alertP95Ms, { min: 1, max: 600_000 });
+  check("ALERT_MIN_TURNS", config.alertMinTurns, { integer: true, min: 1, max: 1_000_000 });
+  check("ALERT_WEBHOOK_TIMEOUT_MS", config.alertWebhookTimeoutMs, { min: 100, max: 60_000 });
 
   return errors;
 }
