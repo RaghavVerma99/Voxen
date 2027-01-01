@@ -7,7 +7,16 @@ import { synthesizeSpeechRealtime } from "./realtime-tts";
 const TTS_MAX_INPUT_CHARS = 4_000;
 
 export type TtsProviderName = TtsProvider;
-export type Synthesize = (text: string, signal?: AbortSignal) => Promise<string>;
+export interface SpeechOptions {
+  /** Reuses one Realtime WebSocket for multiple sentences in the same turn. */
+  turnId?: string;
+}
+
+export type Synthesize = (
+  text: string,
+  signal?: AbortSignal,
+  options?: SpeechOptions,
+) => Promise<string>;
 
 interface SpeechAdapter {
   name: TtsProviderName;
@@ -38,7 +47,8 @@ const adapters: Record<TtsProviderName, SpeechAdapter> = {
   },
   realtime: {
     name: "realtime",
-    synthesize: (text, signal) => synthesizeSpeechRealtime(text, signal),
+    synthesize: (text, signal, options) =>
+      synthesizeSpeechRealtime(text, signal, options),
   },
 };
 
@@ -61,6 +71,7 @@ function providerChain(): SpeechAdapter[] {
 export async function synthesizeSpeech(
   text: string,
   signal?: AbortSignal,
+  options: SpeechOptions = {},
 ): Promise<string> {
   const input =
     text.length > TTS_MAX_INPUT_CHARS
@@ -71,7 +82,7 @@ export async function synthesizeSpeech(
 
   for (const adapter of providerChain()) {
     try {
-      return await adapter.synthesize(input, signal);
+      return await adapter.synthesize(input, signal, options);
     } catch (err) {
       if (isAbortError(err)) throw err;
       lastError = err;

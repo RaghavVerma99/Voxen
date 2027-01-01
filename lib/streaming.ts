@@ -7,6 +7,7 @@ import {
 } from "./conversation";
 import { recordEvalTrace, type EvalLabels } from "./eval-trace";
 import { errorMessage, logEvent, logWarning } from "./logger";
+import { releaseRealtimeSpeechTurn } from "./realtime-tts";
 import { withSessionLock } from "./session-lock";
 import { SentenceChunker } from "./sse";
 import {
@@ -62,6 +63,7 @@ export async function streamTurn(options: StreamTurnOptions): Promise<string> {
       options.trace?.milestone("complete");
     } finally {
       outcome.unlockAudio();
+      releaseRealtimeSpeechTurn(options.requestId);
     }
 
     const snapshot = options.trace?.finish();
@@ -85,6 +87,7 @@ export async function streamTurn(options: StreamTurnOptions): Promise<string> {
     });
     return outcome.reply;
   } catch (err) {
+    releaseRealtimeSpeechTurn(options.requestId);
     const code = errorCodeOf(err);
     const snapshot = options.trace?.finish(code);
     if (snapshot) logEvent("turn.trace", { ...snapshot });
@@ -137,7 +140,9 @@ async function runTurn(
       if (options.signal.aborted) return;
       const endTts = options.trace?.stage("tts");
       try {
-        const audio = await synthesizeSpeech(chunk, options.signal);
+        const audio = await synthesizeSpeech(chunk, options.signal, {
+          turnId: options.requestId,
+        });
         await audioGate;
         if (!options.signal.aborted && allowAudio) {
           // Assign the index at send time, after earlier chunks have finished,
