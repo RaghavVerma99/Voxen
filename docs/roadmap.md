@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Phases 0–4 delivered (v2.2.0); follow-ups listed under MVP status |
 | Basis | [Project audit — 2026-12-05](./audits/2026-12-05-project-audit.md) |
 | Starting commit | `ea8712f` (v1.1.0) |
 | Planning horizon | Phases 0–4, roughly one quarter of focused work |
@@ -17,8 +17,8 @@ This plan converts the audit findings into sequenced work. Order: **risk reducti
 | Phase 0 | Correctness & tenancy hardening | ✅ Core items implemented |
 | Phase 1 | State readiness & operator safety | ✅ Implemented |
 | Phase 2 | Distributed state / multi-instance correctness | ✅ Core items implemented (shared state + Redis locks + two-replica suite; Postgres deferred by ADR) |
-| Phase 3 | Identity, Realtime hardening, product depth | 🟡 Partially implemented (Realtime/tool scoping + receptionist depth) |
-| Phase 4 | Monetization & scale follow-through | ⏳ Not started |
+| Phase 3 | Identity, Realtime hardening, product depth | ✅ Implemented (v2.0.0–v2.1.0 scope; see status notes) |
+| Phase 4 | Monetization & scale follow-through | ✅ Implemented (v2.2.0) |
 | MVP ops | Deployable receptionist MVP | ✅ Delivered (see [status](#deployable-mvp-status-2026-12-06)) |
 
 <details>
@@ -133,8 +133,19 @@ adding more customer-facing features.
 | 3.6 | Correct and broaden the eval dataset | P2-1 | M | `schedule_appointment` replaced with `confirm_appointment`/`prepare_appointment`; a real booking attempt is labeled; baseline regenerated intentionally; live traces run in a scheduled job. |
 | 3.7 | Browser matrix for Realtime | README roadmap #4 | M | Documented support matrix; p95 latency targets measured and recorded; unsupported browsers fall back to SSE cleanly. |
 
+**Status (2027-01-01):** 3.1–3.7 implemented.
+
+- **3.1:** signed `HttpOnly` `voxen_session` cookie via `POST/GET/DELETE /api/auth/session`; `identityFromRequest` accepts the cookie after bearer/API-key; `AccessGate` supports identity login; UI gates bootstrap/history/streaming behind the session probe. Tests: `tests/auth-session-route.test.ts`, `tests/identity.test.ts`, E2E browser identity gate.
+- **3.2:** `/api/realtime/tool` requires a live reservation, valid tool token, remaining budget, allowlisted tool name, and `call_id`; execution is serialized per session under `withLock("realtime-tool:<session>")`, cached by `call_id`, and replayed without side effects. Tests: `tests/realtime-bridge.test.ts`.
+- **3.3:** per-session reservations and per-IP cap (`REALTIME_MAX_SESSIONS_PER_IP`), reservation-gated tool tokens, anomaly counters (`realtime.anomaly.*`), and the documented client-metered usage limitation. Tests: `tests/realtime-bridge.test.ts`, `tests/realtime-routes.test.ts`.
+- **3.4:** Realtime TTS pooled per streamed turn (one WebSocket per turn, up to 20 uses, 10 s idle close), released in `lib/streaming.ts`; `tts.first_audio` milestone recorded. Unit test asserts connection reuse (`tests/ai.test.ts`). Live provider p95 before/after is **not recorded** because no live `OPENAI_API_KEY` was available; measurement procedure and limitation are documented in README.
+- **3.5:** atomic reschedule, leased/idempotent reminder processing with signed webhook option, and queryable/resolvable handoff records (`lib/workflow-store.ts`, `lib/reminders.ts`, `/api/admin/reminders`, `/api/admin/handoffs`). Tests: `tests/reminders-handoffs.test.ts`.
+- **3.6:** dataset uses `confirm_appointment`/`prepare_appointment`, adds the `grounded-booking-flow` case with `requiredTools`, baseline intentionally regenerated (`pass@1 = 0.56`, `pass@5 = 1.0`), and `.github/workflows/live-eval.yml` records and gates daily live traces via `eval:live:gate`. Tests: `tests/evals.test.ts`.
+- **3.7:** `detectRealtimeSupport()` capability gating with SSE fallback and UI notice; browser matrix and latency measurement procedure documented in README. Test: `tests/realtime-support.test.ts`.
+
 **Exit criteria:** identity mode is coherent end to end, live tool calls are
 metered and scoped, and the eval gate exercises the real scheduling contract.
+Met, with the live-provider latency measurement caveat noted for 3.4/3.7.
 
 ---
 
@@ -150,8 +161,16 @@ metered and scoped, and the eval gate exercises the real scheduling contract.
 | 4.4 | Extract `VoiceAgent` hooks and split the component | P2-7 | L | `useConversation`, `useWorkflow`, `useLiveVoice` extracted; no behavior change; tests still pass. |
 | 4.5 | Add external tracing and alerting | Scorecard | M | Traces exported to an OTLP-compatible backend; alerts on error rate, p95, and backend health. |
 
+**Status (2027-01-01):** 4.1–4.5 implemented in v2.2.0.
+
+- **4.1:** UTC `YYYY-MM` billing periods, base fee once per period, realtime overage rounded once per invoice line after aggregation; rounding policy documented in `lib/billing.ts` and README. Tests: `tests/billing.test.ts`.
+- **4.2:** Stripe Checkout via REST (no SDK) with account metadata/client reference id; raw-body HMAC-SHA256 webhook verification (`t=,v1=`, 300 s tolerance), idempotent event processing under a per-event lock, subscription/invoice state, and reconciliation. Tests: `tests/payments.test.ts`; admin payload/UI coverage in `tests/admin.test.ts` and E2E.
+- **4.3:** versioned `RATE_TABLE` (`RATE_VERSION = "2027-01-01"`) with sourced provider list prices, URLs, retrieval dates, and retail plans; admin billing exposes the rate version and reconciliation. Tests: `tests/billing.test.ts`, `tests/admin.test.ts`.
+- **4.4:** `useConversation`, `useWorkflow`, and `useLiveVoice` extracted from `VoiceAgent` with behavior preserved (bootstrap, health, identity, streaming, live voice). Typecheck + full Vitest + Playwright pass.
+- **4.5:** OTLP/HTTP JSON trace export per finished turn (`OTEL_EXPORTER_OTLP_ENDPOINT`), alert evaluator and webhook dispatch on error rate/p95/state health (`ALERT_WEBHOOK_URL`, 5-minute per-code cooldown), 60 s evaluator started from `instrumentation.ts`, and `GET/POST /api/admin/alerts`. Tests: `tests/observability.test.ts`.
+
 **Exit criteria:** invoices are period-correct and payment flows are
-idempotent; operability no longer depends on reading logs by hand.
+idempotent; operability no longer depends on reading logs by hand. Met.
 
 ---
 
@@ -162,9 +181,9 @@ idempotent; operability no longer depends on reading logs by hand.
 | **v1.1.1** (patch) | Phase 0.1–0.7 | P0 tests green in CI |
 | **v1.2.0** (minor) | Phase 1 | Readiness + config validation + CI gates |
 | **v1.3.0** (minor) | Phase 2.1–2.5 | Two-replica concurrency suite green |
-| **v2.0.0** (major) | Phase 2.6 if chosen, Phase 3.1–3.3 | Identity contract decided; Realtime metered |
-| **v2.1.0** | Phase 3.4–3.7 | Latency targets and eval breadth met |
-| **v2.2.0** | Phase 4 | Billing period correct; payments reconciled |
+| **v2.0.0** (major) | Phase 2.6 if chosen, Phase 3.1–3.3 | ✅ Shipped in v2.2.0 tree: identity contract + Realtime reservations/idempotency |
+| **v2.1.0** | Phase 3.4–3.7 | ✅ Shipped in v2.2.0 tree: TTS reuse, workflow depth, eval breadth; live p95 measurement blocked by absent provider key |
+| **v2.2.0** | Phase 4 | ✅ Current package version: billing period correct; payments reconciled; observability |
 
 ---
 
@@ -180,7 +199,7 @@ Track these from the existing telemetry; add only what is missing.
 | Unhandled rejections | 0 | process logs + failure-injection test |
 | Cross-tenant access attempts | 0 successes; all rejected and logged | new tenancy tests |
 | Double bookings under 2 replicas | 0 | concurrency suite |
-| Eval `pass@1` | ≥ current committed baseline (0.55) | `npm run eval:gate` |
+| Eval `pass@1` | ≥ current committed baseline (0.56) | `npm run eval:gate` |
 | Readiness accuracy | `503` within 2 s of backend loss | `/api/ready` test |
 
 ---
@@ -191,7 +210,7 @@ Track these from the existing telemetry; add only what is missing.
 | --- | --- |
 | Tightening session-id validation breaks existing integrations or the demo. | Ship a deprecation window: warn, then reject; provide a `/api/session` mint endpoint. |
 | Distributed locks add latency and new failure modes. | Keep in-process lock as a fast path; cap Redis lock wait; test expiry/renewal. |
-| Identity-cookie work expands into a full auth system. | Timebox to the access-gate cookie; defer account login to a separate initiative. |
+| Identity-cookie work expands into a full auth system. | Timeboxed to exchanging an account API key for a signed access-gate cookie; password/SSO account login stays deferred. |
 | Realtime provider limits prevent true audio enforcement. | Document the limitation and add IP/session abuse controls rather than claiming a hard cap. |
 | Billing/payments pulled forward before state is correct. | Enforce the release gates above; do not start Phase 4 early. |
 
@@ -218,8 +237,8 @@ Track these from the existing telemetry; add only what is missing.
 - [x] CI lint + Docker build smoke
 - [x] Deploy runbook (Redis state, health checks, backup/restore, rollback)
 
-**Next up:**
+**Next up:** (Phases 0–4 completed as of v2.2.0; see status notes above)
 
-- [ ] Production auth/tenancy beyond shared access gate
-- [ ] Real telephony/SMS channel
+- [ ] Account login (password/SSO) beyond API-key-for-cookie exchange
+- [ ] Real telephony/SMS channel and reminder delivery provider beyond webhooks
 - [ ] Durable external calendar/CRM integration
