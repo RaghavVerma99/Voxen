@@ -21,6 +21,11 @@ export interface StoredBudget {
   used: number;
 }
 
+export interface StoredRealtimeReservation {
+  clientHash: string;
+  createdAt: string;
+}
+
 export interface StoredRealtimeUsage {
   sessions: number;
   audioSeconds: number;
@@ -29,6 +34,15 @@ export interface StoredRealtimeUsage {
   /** Hash of the one-time Realtime tool token; scoped to this session. */
   toolTokenHash?: string;
   toolTokenExpiresAt?: string;
+  /** One entry per live WebRTC reservation, used for per-IP limits and anomalies. */
+  reservations?: StoredRealtimeReservation[];
+  /** Idempotency cache for Realtime tool calls keyed by provider call_id. */
+  toolCalls?: Record<string, string>;
+}
+
+export interface StoredRealtimeIp {
+  sessions: number;
+  updatedAt: string;
 }
 
 export type AccountPlan = "free" | "pro" | "enterprise";
@@ -76,6 +90,9 @@ export interface StoredAppointment {
   cancelledBy?: "sse" | "realtime" | "system";
   reminderAt?: string;
   reminderSentAt?: string;
+  reminderClaimedUntil?: string;
+  reminderAttempts?: number;
+  reminderLastError?: string;
 }
 
 export interface StoredWorkflow {
@@ -93,6 +110,48 @@ export interface StoredWorkflow {
   handoffReason?: string;
   confirmationTokenHash?: string;
   confirmationExpiresAt?: string;
+  updatedAt: string;
+}
+
+export interface StoredHandoff {
+  id: string;
+  sessionId: string;
+  reason: string;
+  source: "sse" | "realtime" | "system";
+  status: "open" | "resolved";
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+
+export interface StoredPaymentEvent {
+  id: string;
+  type: string;
+  processedAt: string;
+  outcome: string;
+}
+
+export interface StoredInvoice {
+  id: string;
+  provider: "stripe";
+  providerInvoiceId: string;
+  accountId: string;
+  period: string;
+  status: "draft" | "open" | "paid" | "failed" | "void";
+  amountMicros: number;
+  currency: string;
+  rateVersion: string;
+  createdAt: string;
+  updatedAt: string;
+  paidAt?: string;
+}
+
+export interface StoredSubscription {
+  provider: "stripe";
+  providerSubscriptionId: string;
+  accountId: string;
+  plan: "pro" | "enterprise";
+  status: "active" | "past_due" | "canceled" | "incomplete";
   updatedAt: string;
 }
 
@@ -117,11 +176,16 @@ export interface StateDocument {
   sessions: Record<string, StoredSession>;
   sessionAccessCount: number;
   realtime: Record<string, StoredRealtimeUsage>;
+  realtimeIps: Record<string, StoredRealtimeIp>;
   accounts: Record<string, StoredAccount>;
   usage: Record<string, StoredUsage>;
   workflows: Record<string, StoredWorkflow>;
   appointments: StoredAppointment[];
   shares: Record<string, StoredShare>;
+  handoffs: StoredHandoff[];
+  paymentEvents: Record<string, StoredPaymentEvent>;
+  invoices: Record<string, StoredInvoice>;
+  subscriptions: Record<string, StoredSubscription>;
   counters: Record<string, number>;
   samples: Record<string, number[]>;
 }
@@ -165,11 +229,16 @@ export function emptyState(): StateDocument {
     sessions: dictionary<StoredSession>(),
     sessionAccessCount: 0,
     realtime: dictionary<StoredRealtimeUsage>(),
+    realtimeIps: dictionary<StoredRealtimeIp>(),
     accounts: dictionary<StoredAccount>(),
     usage: dictionary<StoredUsage>(),
     workflows: dictionary<StoredWorkflow>(),
     appointments: [],
     shares: dictionary<StoredShare>(),
+    handoffs: [],
+    paymentEvents: dictionary<StoredPaymentEvent>(),
+    invoices: dictionary<StoredInvoice>(),
+    subscriptions: dictionary<StoredSubscription>(),
     counters: dictionary<number>(),
     samples: dictionary<number[]>(),
   };
@@ -248,6 +317,28 @@ export function normalizeState(raw: unknown): StateDocument {
     for (const [key, value] of Object.entries(realtime)) {
       const record = value as Record<string, unknown> | null;
       if (!record || typeof record !== "object") continue;
+      const reservations: StoredRealtimeReservation[] = [];
+      if (Array.isArray(record.reservations)) {
+        for (const item of record.reservations) {
+          const entry = item as Record<string, unknown> | null;
+          if (
+            entry &&
+            typeof entry === "object" &&
+            typeof entry.clientHash === "string" &&
+            typeof entry.createdAt === "string"
+          ) {
+            reservations.push({ clientHash: entry.clientHash, createdAt: entry.createdAt });
+          }
+        }
+      }
+      const toolCalls: Record<string, string> = Object.create(null) as Record<string, string>;
+      if (typeof record.toolCalls === "object" && record.toolCalls !== null && !Array.isArray(record.toolCalls)) {
+        for (const [callId, output] of Object.entries(record.toolCalls as Record<string, unknown>)) {
+          if (typeof output === "string" && callId.length <= 128) {
+            toolCalls[callId] = output.slice(0, 32_000);
+          }
+        }
+      }
       state.realtime[key] = {
         sessions: Math.max(0, finite(record.sessions)),
         audioSeconds: Math.max(0, finite(record.audioSeconds)),
@@ -262,6 +353,23 @@ export function normalizeState(raw: unknown): StateDocument {
         ...(typeof record.toolTokenExpiresAt === "string"
           ? { toolTokenExpiresAt: record.toolTokenExpiresAt }
           : {}),
+        ...(reservations.length > 0 ? { reservations } : {}),
+        ...(Object.keys(toolCalls).length > 0 ? { toolCalls } : {}),
+      };
+    }
+  }
+
+  const realtimeIps = source.realtimeIps;
+  if (typeof realtimeIps === "object" && realtimeIps !== null && !Array.isArray(realtimeIps)) {
+    for (const [key, value] of Object.entries(realtimeIps)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      state.realtimeIps[key] = {
+        sessions: Math.max(0, finite(record.sessions)),
+        updatedAt:
+          typeof record.updatedAt === "string"
+            ? record.updatedAt
+            : new Date(0).toISOString(),
       };
     }
   }
@@ -398,6 +506,13 @@ export function normalizeState(raw: unknown): StateDocument {
         ...(record.cancelledBy === "sse" || record.cancelledBy === "realtime" || record.cancelledBy === "system" ? { cancelledBy: record.cancelledBy } : {}),
         ...(typeof record.reminderAt === "string" ? { reminderAt: record.reminderAt } : {}),
         ...(typeof record.reminderSentAt === "string" ? { reminderSentAt: record.reminderSentAt } : {}),
+        ...(typeof record.reminderClaimedUntil === "string" ? { reminderClaimedUntil: record.reminderClaimedUntil } : {}),
+        ...(typeof record.reminderAttempts === "number" && Number.isFinite(record.reminderAttempts)
+          ? { reminderAttempts: Math.max(0, Math.floor(record.reminderAttempts)) }
+          : {}),
+        ...(typeof record.reminderLastError === "string"
+          ? { reminderLastError: record.reminderLastError.slice(0, 200) }
+          : {}),
       });
     }
   }
@@ -421,6 +536,123 @@ export function normalizeState(raw: unknown): StateDocument {
         createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date(0).toISOString(),
         expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : new Date(0).toISOString(),
         ...(typeof record.revokedAt === "string" ? { revokedAt: record.revokedAt } : {}),
+      };
+    }
+  }
+
+  if (Array.isArray(source.handoffs)) {
+    for (const value of source.handoffs) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      const sourceName = record.source;
+      const status = record.status;
+      if (
+        typeof record.id !== "string" ||
+        typeof record.sessionId !== "string" ||
+        typeof record.reason !== "string" ||
+        (sourceName !== "sse" && sourceName !== "realtime" && sourceName !== "system") ||
+        (status !== "open" && status !== "resolved")
+      ) continue;
+      state.handoffs.push({
+        id: record.id,
+        sessionId: record.sessionId,
+        reason: record.reason.slice(0, 500),
+        source: sourceName,
+        status,
+        createdAt:
+          typeof record.createdAt === "string"
+            ? record.createdAt
+            : new Date(0).toISOString(),
+        updatedAt:
+          typeof record.updatedAt === "string"
+            ? record.updatedAt
+            : new Date(0).toISOString(),
+        ...(typeof record.resolvedAt === "string" ? { resolvedAt: record.resolvedAt } : {}),
+      });
+    }
+  }
+
+  const paymentEvents = source.paymentEvents;
+  if (typeof paymentEvents === "object" && paymentEvents !== null && !Array.isArray(paymentEvents)) {
+    for (const [key, value] of Object.entries(paymentEvents)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      if (
+        typeof record.id !== "string" ||
+        typeof record.type !== "string" ||
+        typeof record.processedAt !== "string" ||
+        typeof record.outcome !== "string"
+      ) continue;
+      state.paymentEvents[key] = {
+        id: record.id,
+        type: record.type,
+        processedAt: record.processedAt,
+        outcome: record.outcome,
+      };
+    }
+  }
+
+  const invoices = source.invoices;
+  if (typeof invoices === "object" && invoices !== null && !Array.isArray(invoices)) {
+    for (const [key, value] of Object.entries(invoices)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      const status = record.status;
+      if (
+        typeof record.id !== "string" ||
+        record.provider !== "stripe" ||
+        typeof record.providerInvoiceId !== "string" ||
+        typeof record.accountId !== "string" ||
+        typeof record.period !== "string" ||
+        (status !== "draft" && status !== "open" && status !== "paid" && status !== "failed" && status !== "void")
+      ) continue;
+      state.invoices[key] = {
+        id: record.id,
+        provider: "stripe",
+        providerInvoiceId: record.providerInvoiceId,
+        accountId: record.accountId,
+        period: record.period,
+        status,
+        amountMicros: Math.max(0, Math.floor(finite(record.amountMicros))),
+        currency: typeof record.currency === "string" ? record.currency : "usd",
+        rateVersion: typeof record.rateVersion === "string" ? record.rateVersion : "unknown",
+        createdAt:
+          typeof record.createdAt === "string"
+            ? record.createdAt
+            : new Date(0).toISOString(),
+        updatedAt:
+          typeof record.updatedAt === "string"
+            ? record.updatedAt
+            : new Date(0).toISOString(),
+        ...(typeof record.paidAt === "string" ? { paidAt: record.paidAt } : {}),
+      };
+    }
+  }
+
+  const subscriptions = source.subscriptions;
+  if (typeof subscriptions === "object" && subscriptions !== null && !Array.isArray(subscriptions)) {
+    for (const [key, value] of Object.entries(subscriptions)) {
+      const record = value as Record<string, unknown> | null;
+      if (!record || typeof record !== "object") continue;
+      const plan = record.plan;
+      const status = record.status;
+      if (
+        record.provider !== "stripe" ||
+        typeof record.providerSubscriptionId !== "string" ||
+        typeof record.accountId !== "string" ||
+        (plan !== "pro" && plan !== "enterprise") ||
+        (status !== "active" && status !== "past_due" && status !== "canceled" && status !== "incomplete")
+      ) continue;
+      state.subscriptions[key] = {
+        provider: "stripe",
+        providerSubscriptionId: record.providerSubscriptionId,
+        accountId: record.accountId,
+        plan,
+        status,
+        updatedAt:
+          typeof record.updatedAt === "string"
+            ? record.updatedAt
+            : new Date(0).toISOString(),
       };
     }
   }
