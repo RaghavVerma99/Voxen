@@ -233,6 +233,51 @@ test("gates the app behind an access code", async ({ page }) => {
   ).toBe("correct-horse");
 });
 
+test("signs in through the browser identity cookie gate", async ({ page }) => {
+  let authenticated = false;
+  let loginBody: Record<string, unknown> | null = null;
+  await page.unroute("**/api/health*");
+  await page.route("**/api/health*", (route) =>
+    fulfillJson(route, {
+      status: "ok",
+      access_required: false,
+      identity_required: true,
+      realtime_enabled: false,
+    }),
+  );
+  await page.route("**/api/auth/session", (route) => {
+    if (route.request().method() === "POST") {
+      loginBody = route.request().postDataJSON() as Record<string, unknown>;
+      authenticated = true;
+      return route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        headers: { "set-cookie": "voxen_session=test-cookie; HttpOnly; Path=/; SameSite=Lax" },
+        body: JSON.stringify({
+          status: "ok",
+          account: { id: "acct-1", plan: "pro", role: "user" },
+          expires_at: "2099-01-01T00:00:00.000Z",
+        }),
+      });
+    }
+    return fulfillJson(route, {
+      authenticated,
+      browser_session: authenticated,
+      account: authenticated ? { id: "acct-1", plan: "pro", role: "user" } : null,
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.getByLabel("API key")).toBeVisible();
+  await page.getByLabel("API key").fill("vk_test_key_123456789012345678901234567890");
+  await page.getByRole("button", { name: "Enter" }).click();
+
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  expect(loginBody).toMatchObject({
+    api_key: "vk_test_key_123456789012345678901234567890",
+  });
+});
+
 test("creates and revokes an expiring share link", async ({ page }) => {
   let revokedToken = "";
   await page.route("**/api/workflow/summary", (route) =>
@@ -371,8 +416,26 @@ test("renders admin accounts, usage, and billing", async ({ page }) => {
       },
     }),
   );
-  await page.route("**/api/admin/billing", (route) =>
+  await page.route("**/api/admin/billing*", (route) =>
     fulfillJson(route, {
+      period: "2027-01",
+      rate: { version: "2027-01-01", currency: "USD", rounding: "once per line" },
+      reconciliation: {
+        reconciled: true,
+        totals: { expectedMicros: 2_900_000, invoicedMicros: 2_900_000, differenceMicros: 0 },
+      },
+      invoices: [
+        {
+          id: "inv-1",
+          providerInvoiceId: "in_test_1",
+          accountId: "acct-1",
+          period: "2027-01",
+          status: "paid",
+          amountMicros: 2_900_000,
+          currency: "usd",
+          rateVersion: "2027-01-01",
+        },
+      ],
       lines: [],
       totals: {
         baseMicros: 2_900_000,
@@ -397,4 +460,6 @@ test("renders admin accounts, usage, and billing", async ({ page }) => {
   await expect(page.getByText("Ada Lovelace")).toBeVisible();
   await expect(page.getByText("$2.94")).toBeVisible();
   await expect(page.getByText("12", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/rate card 2027-01-01/)).toBeVisible();
+  await expect(page.getByText("in_test_1")).toBeVisible();
 });
