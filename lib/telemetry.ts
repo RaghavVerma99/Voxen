@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { config } from "./config";
 import { errorMessage, logWarning, redactSessionId } from "./logger";
 import { stateBackend } from "./state";
 
@@ -219,6 +220,14 @@ export function startTurnTrace(options: {
           incrementCounter(`turn.transport.${options.transport}`),
           "turn.transport",
         );
+      }
+      if (config.otelExporterEndpoint) {
+        const finished = this.snapshot();
+        void import("./observability")
+          .then(({ exportTurnTrace }) => exportTurnTrace(finished))
+          .catch((err) => {
+            logWarning("otel.export_failed", { message: errorMessage(err) });
+          });
       }
       return this.snapshot();
     },
