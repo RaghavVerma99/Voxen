@@ -355,6 +355,8 @@ Open streams report `TURN_TIMEOUT` in an `error` event. Production 5xx messages 
 
 **Latency measurement:** `/api/metrics` exposes stage percentiles (including SSE stage timings and `tts.first_audio` / `turn.total` milestones in turn traces); finished turns also export OTLP spans when configured. The Realtime TTS change reuses one WebSocket per streamed turn instead of opening a connection per sentence; unit tests assert one connection serves two sentences in a turn and that `tts.first_audio` is recorded. **Live provider p95 before/after numbers are not recorded in this checkout** because no live `OPENAI_API_KEY` was available in the implementation environment. To measure: deploy with a key, send a multi-sentence turn (`speak: true`), read `GET /api/metrics` (or inspect OTLP spans) for the `tts` stage and `tts.first_audio`, and compare a one-connection-per-sentence baseline against the pooled build. Do not present mocked timings as provider latency.
 
+See [`docs/verification-limitations.md`](docs/verification-limitations.md) for the full mock-vs-live verification matrix, realtime usage-enforcement limitation, lint debt, and git sync status.
+
 ## Security and cost controls
 
 - Guard order: **rate limit → identity → production gate → access code → budget/quota**.
