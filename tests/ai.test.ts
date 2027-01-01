@@ -68,7 +68,11 @@ import {
   synthesizeSpeech,
   transcribeAudio,
 } from "@/lib/ai";
-import { synthesizeSpeechRealtime } from "@/lib/realtime-tts";
+import {
+  closeAllRealtimeTtsConnections,
+  releaseRealtimeSpeechTurn,
+  synthesizeSpeechRealtime,
+} from "@/lib/realtime-tts";
 import { config } from "@/lib/config";
 import { AppError } from "@/lib/errors";
 
@@ -424,6 +428,58 @@ describe("synthesizeSpeechRealtime", () => {
     const wav = Buffer.from(audio, "base64");
     expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
     expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+  });
+
+  it("reuses one Realtime connection across sentences in a turn", async () => {
+    await closeAllRealtimeTtsConnections();
+    const before = wsState.instances.length;
+    const turnId = "turn-reuse-1";
+    const first = synthesizeSpeechRealtime("First sentence.", undefined, { turnId });
+    const instance = wsState.instances[wsState.instances.length - 1] as {
+      sent: string[];
+      emit: (event: string, ...args: unknown[]) => void;
+    };
+    instance.emit("message", Buffer.from(JSON.stringify({ type: "session.created" })));
+    instance.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "response.output_audio.delta", delta: "AQID" })),
+    );
+    instance.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "response.done", response: { status: "completed" } })),
+    );
+    await first;
+    expect(wsState.instances.length).toBe(before + 1);
+
+    const second = synthesizeSpeechRealtime("Second sentence.", undefined, { turnId });
+    expect(wsState.instances.length).toBe(before + 1);
+    instance.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "response.output_audio.delta", delta: "BAUG" })),
+    );
+    instance.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "response.done", response: { status: "completed" } })),
+    );
+    await second;
+    // session.update happened once; each sentence sent item + response.create.
+    expect(instance.sent.filter((line) => line.includes('"session.update"'))).toHaveLength(1);
+    expect(instance.sent.at(-1)).toContain('"response.create"');
+    expect(instance.sent.join("\n")).toContain("Second sentence.");
+
+    releaseRealtimeSpeechTurn(turnId);
+    const afterRelease = synthesizeSpeechRealtime("New turn.", undefined, { turnId });
+    const next = wsState.instances[wsState.instances.length - 1] as {
+      emit: (event: string, ...args: unknown[]) => void;
+    };
+    expect(wsState.instances.length).toBe(before + 2);
+    next.emit("message", Buffer.from(JSON.stringify({ type: "session.created" })));
+    next.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "response.done", response: { status: "completed" } })),
+    );
+    await afterRelease;
+    releaseRealtimeSpeechTurn(turnId);
   });
 
   it("maps realtime failures to TTS_FAILED", async () => {

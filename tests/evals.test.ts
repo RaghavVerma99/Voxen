@@ -101,7 +101,7 @@ describe("offline eval scoring", () => {
     ) as Array<{ testCase: EvalCase; attempts: EvalAttempt[] }>;
     const report = evaluateDataset(dataset);
 
-    expect(report.cases).toHaveLength(4);
+    expect(report.cases).toHaveLength(5);
     expect(Object.keys(report.byDimension).sort()).toEqual([
       "grounded",
       "recovery",
@@ -116,14 +116,28 @@ describe("offline eval dataset contract", () => {
   it("only references tools the application exposes", () => {
     const dataset = JSON.parse(
       readFileSync(new URL("../evals/dataset.json", import.meta.url), "utf8"),
-    ) as Array<EvalCase>;
+    ) as Array<{ testCase: EvalCase; attempts: EvalAttempt[] }>;
     const exposed = new Set(
       activeToolSchemas().map((tool) => tool.function.name),
     );
 
-    for (const testCase of dataset) {
-      if (!testCase.requiredTool) continue;
-      expect(exposed.has(testCase.requiredTool)).toBe(true);
+    for (const entry of dataset) {
+      const testCase = entry.testCase;
+      const required = [
+        ...(testCase.requiredTool ? [testCase.requiredTool] : []),
+        ...(testCase.requiredTools ?? []),
+      ];
+      for (const tool of required) {
+        expect(exposed.has(tool)).toBe(true);
+      }
     }
+    expect(
+      dataset.some(
+        (entry) =>
+          entry.testCase.id === "grounded-booking-flow" &&
+          entry.testCase.requiredTools?.includes("prepare_appointment") &&
+          entry.testCase.requiredTools?.includes("confirm_appointment"),
+      ),
+    ).toBe(true);
   });
 });
